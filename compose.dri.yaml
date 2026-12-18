@@ -1,0 +1,6 @@
+services:
+  transcodes:
+    devices:
+      - ${JT_DRI_DEVICE:-/dev/dri}:${JT_DRI_DEVICE:-/dev/dri}
+    group_add:
+      - "${JT_RENDER_GID:?Set JT_RENDER_GID to the host render device group ID}"

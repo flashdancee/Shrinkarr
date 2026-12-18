@@ -1,0 +1,25 @@
+name: Pull request checks
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests
+      - run: node tests/sorting.test.cjs
+      - name: Validate Compose examples
+        env:
+          JT_MEDIA_PATH: /media
+          JT_COORDINATOR: http://10.42.0.10:8765
+          JT_IMAGE: shrinkarr
+          JT_TAG: local
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.registry.yaml config --quiet
+          docker compose -f compose.worker.yaml config --quiet

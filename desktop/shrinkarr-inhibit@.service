@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep the PC awake for a Shrinkarr job
+
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+ExecStart=/usr/bin/systemd-inhibit --what=sleep --mode=block --who=Shrinkarr "--why=Encoding media for the cluster" /bin/sh -c "printf 1; exec head -c 1 >/dev/null"

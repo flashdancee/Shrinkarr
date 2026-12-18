@@ -1,0 +1,57 @@
+name: Publish container
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.repository.private || vars.PUBLISH_CONTAINER == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test application
+        run: |
+          python3 -m unittest discover -s tests
+          node tests/sorting.test.cjs
+      - name: Build and smoke-test image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          # Publish a single image manifest for older Docker engines.
+          docker build --pull --platform linux/amd64 --provenance=false --build-arg "JT_REVISION=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:sha-$GITHUB_SHA" .
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --tmpfs /app/data:uid=1000,gid=1000 --tmpfs /tmp --entrypoint python3 \
+            "$image:sha-$GITHUB_SHA" -c 'import server,worker,pool,sys; assert worker.Lab().destination["mode"]=="copy"; assert pool.REVISION==sys.argv[1]' "$GITHUB_SHA"
+      - name: Publish to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tag=latest
+          elif [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            exit 0
+          fi
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$tag"
+          docker push "$IMAGE:$tag"
+          docker buildx imagetools inspect "$IMAGE:$tag"
+          echo "Published \`$IMAGE:$tag\` and \`$IMAGE:sha-$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"

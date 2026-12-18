@@ -1,0 +1,168 @@
+<p align="center">
+  <img src="web/assets/mark.svg" width="68" alt="">
+</p>
+
+<h1 align="center">Shrinkarr</h1>
+
+<p align="center">
+  Find the biggest files in your media library, compare quality, and make smaller MKV copies.<br>
+  Run FFmpeg on one Linux machine or share a queue across multiple workers.
+</p>
+
+<p align="center">
+  <a href="CHANGELOG.md"><strong>v1.0</strong></a> ·
+  <a href="#linux-quick-start"><strong>Linux</strong></a> ·
+  <a href="#docker-compose-on-linux"><strong>Docker Compose</strong></a> ·
+  <a href="#encoding"><strong>Encoders</strong></a> ·
+  <a href="docs/guide.md#encoder-workers"><strong>Encoder workers</strong></a> ·
+  <a href="docs/guide.md"><strong>User guide</strong></a> ·
+  <a href="docs/guide.md#troubleshooting"><strong>Logs</strong></a>
+</p>
+
+[![Shrinkarr dashboard showing storage savings and two simultaneous encodes](docs/images/dashboard.png)](docs/images/dashboard.png)
+
+<p align="center"><em>Two machines encoding from one queue. The screenshots use fictional media and sample statistics. Select any image to enlarge it.</em></p>
+
+| Library | Profiles | Queue |
+| :--- | :--- | :--- |
+| [![Library sorted by title with estimated savings](docs/images/library.png)](docs/images/library.png) | [![Profile cards and hardware encoder availability](docs/images/profiles.png)](docs/images/profiles.png) | [![Two active workers and three waiting titles](docs/images/queue.png)](docs/images/queue.png) |
+| Filter by resolution, bitrate or codec. Expand a show to choose episodes. | Detect hardware and set separate defaults for movies and shows. | Track each encode, combined FPS and estimated finish time. |
+
+## Your first encode
+
+[Create the administrator account](docs/guide.md#first-sign-in-and-setup) with the one-time code from the coordinator. The setup wizard walks you through encoder options and the output location. Reopen it or [back up your configuration](docs/guide.md#configuration-backup-and-restore) in **Settings → Administration**.
+
+**Start with separate copies.** The default Docker configuration mounts your media read-only. Keep the dashboard on loopback because the built-in server uses unencrypted HTTP. Review the [security and privacy notes](SECURITY.md) before enabling LAN access or replacing originals.
+
+1. **Choose a folder.** In Library, select **Browse & scan**. Use **Previously scanned folders** to revisit indexed results.
+2. **Queue a title.** Choose a profile, add the title to the queue, and select **Preview**. When the clip is ready, open **Compare → Wipe view** and drag the divider to inspect fine details.
+3. **Choose a [queue destination](docs/guide.md#queue-destination).** Separate copies default to `output/` on Linux or `data/output/` with Compose. Optional replacement keeps the original in an archive you manage.
+4. **Approve the encode.** Follow progress on the dashboard. Check History for the output and archive paths.
+
+[Choose artwork sources](docs/guide.md#optional-artwork) in Settings. Shrinkarr can use TMDB, Jellyfin, video frames, or any combination.
+
+## Linux quick start
+
+Install Python 3.9+, Bash, awk, Linux core utilities and FFmpeg 6+ with ffprobe, libx265, libx264, libvpx-vp9, libwebp and zscale. The Python service uses the standard library. You can run it on a CPU without HandBrake or a GPU.
+
+```bash
+# From the extracted Shrinkarr source directory
+./run.sh
+```
+
+Open the [local dashboard](http://127.0.0.1:8765/#dashboard). On a systemd desktop, use `./launch.sh` to open the app in a browser and keep the worker running after the terminal closes. [Desktop launch options](docs/guide.md#desktop-launch)
+
+## Docker Compose on Linux
+
+Build from source below or [configure an existing image](docs/guide.md#container-images). The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
+
+From the source directory, choose a media directory. By default, Compose mounts it read-only and keeps settings, logs and output under `./data/`. Stop any other instance using port 8765 first.
+
+```bash
+mkdir -p data
+export JT_UID="$(id -u)" JT_GID="$(id -g)"
+export JT_MEDIA_PATH=/absolute/path/to/media
+docker compose up -d --build
+```
+
+Open the [local dashboard](http://127.0.0.1:8765/#dashboard) and browse to `/media` inside the container. [Get the first sign-in code](docs/guide.md#first-sign-in-and-setup). Keep it bound to loopback and use an [SSH tunnel](docs/guide.md#docker-hosts-and-mounts) for remote access.
+
+**GPU setup** · [Intel or AMD](docs/guide.md#intel-or-amd) · [NVIDIA](docs/guide.md#nvidia) · [Custom bind mounts](docs/guide.md#docker-hosts-and-mounts)
+
+## Encoding
+
+**Profiles → Detect hardware** runs a short test encode and verifies the result with ffprobe. Use **+** to create a profile from an existing one, or the pencil to edit it.
+
+In **Profiles**, edit or copy a profile and select **Make standard for shows**, **Make standard for movies**, or both. Save to update the Library immediately. Existing installations keep Standard TV and Standard Movie until you choose a different profile.
+
+| Encoder | Video | Quality control |
+| --- | --- | --- |
+| x265 on CPU | HEVC Main 10 | Slow preset, CRF |
+| x264 on CPU | H.264 High, 8-bit | Slow preset, CRF |
+| Intel Quick Sync | HEVC Main 10, up to 720p | `hevc_qsv`, veryslow, ICQ |
+| AMD Radeon VA-API | HEVC Main 10, up to 720p | `hevc_vaapi`, CQP |
+| NVIDIA NVENC | HEVC Main 10, up to 720p | `hevc_nvenc`, P6, high quality, CQ |
+
+Automatic sampling measures short scenes to find a quality setting near your bitrate range. The video bitrate varies with the scene. Use fixed quality to skip sampling.
+
+[Quality and audio settings](docs/guide.md#encoding) · [Storage and recovery](docs/guide.md#media-and-storage) · [Troubleshooting](docs/guide.md#troubleshooting) · [Running tests](docs/guide.md#tests) · [Release checklist](docs/release.md)
+
+## Replacement requests
+
+In Settings → Media integrations, enter the Sonarr or Radarr base URL as reachable
+from the coordinator, plus its API key. Test and save each connection separately.
+Only configure this on a trusted dashboard. Anyone with dashboard access can
+request downloads. Keys stay in the coordinator's private data directory.
+
+For a completed Archive & replace job with playback warnings, open History →
+Job details → Request replacement. Searching does not download anything.
+Shrinkarr matches the library folder name and relative filename even when
+container mount prefixes differ. Refresh the title in Sonarr or Radarr if its
+file record is stale. Single episodes only. Multi-episode files and packs are
+excluded. Check the release title carefully since damaged releases can be
+reposted under other names. Choices expire after five minutes.
+
+Confirming a release first copies the current encode to a separate
+`shrinkarr-<job>-pre-replacement.mkv` file beside the archived original and
+verifies its checksum. This requires archive space for one additional encode.
+Shrinkarr then requests that specific release from the media manager. Check
+Activity there for download and import results, including manual import if
+required. If a request times out, check Activity before retrying elsewhere.
+Verify playback before manually removing the safety copy. The next normal
+library scan can pick up the imported file.
+
+### Verification after import
+
+The release picker favors a different source, particularly WEB-DL after HDTV.
+It uses quality metadata and release names. The source label is a suggestion,
+since different packages can contain identical audio.
+
+For up to 24 hours after a request, the coordinator checks the manager for a
+new file about once a minute. The imported file must match the episode or movie
+and be visible in the same directory. Use **Check import now** to resume checks.
+History and Logs show whether decoding produced warnings around the recorded
+times and whether SHA-256 hashes of the first compressed audio tracks match.
+The hashes cover the complete first audio streams, so checking large files
+can take time and read significant data from network storage. A clean spot
+check or different audio hash cannot rule out an audible problem.
+
+After verification, Compare plays the archived original and imported file.
+Try another release reopens the picker, excluding previously requested titles.
+Every download requires confirmation and gets its own safety copy. Verification
+does not start downloads, scans, or encodes.
+
+### Clear reviewed jobs and application logs
+
+In **History**, select jobs and choose **Clear selected**, or use **Clear all**.
+With **Playback warnings** open, **Clear all shown** applies only to those
+warnings. Jobs with pending imports or checks stay visible. Confirming moves
+jobs to **Cleared** and dismisses their warnings from the dashboard and sidebar.
+You can restore them while they remain in the latest 100 jobs. Clearing leaves
+statistics, media, and safety copies intact. Requesting another replacement
+returns a cleared job to Recent jobs.
+
+In **Logs → Application logs**, clearing events permanently removes them from
+the application log and its download. Filters limit **Clear all shown** to
+matching events. This leaves job history unchanged.
+
+### History statistics
+
+Overall starts with successful encodes in the retained history at upgrade,
+including cleared jobs. New totals persist beyond the 100-job limit.
+Last completed run covers successful encodes from starting a queue until
+it drains, including jobs added while running. With automatic advancement
+off, one encode is a run. Stopping the queue preserves the previous completed
+run. Until the first run completes, History shows the latest completed job
+when available.
+
+Encode time adds individual job durations across nodes. Elapsed time
+measures the run from start to finish. Average FPS is the mean of reported
+job averages. Size reduction compares source and output sizes. Archived
+originals and safety copies still occupy storage.
+
+## License
+
+Shrinkarr is licensed under the [GNU General Public License, version 3 only](LICENSE)
+(`GPL-3.0-only`). The included [Adwaita Sans font](web/assets/font-license/LICENSE)
+retains its own license. Third-party trademarks and bundled dependencies
+remain subject to their respective terms.

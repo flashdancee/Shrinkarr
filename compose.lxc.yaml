@@ -1,0 +1,8 @@
+# Dedicated Linux guest. LXCFS reports memory for this guest.
+services:
+  transcodes:
+    volumes:
+      - /sys/fs/cgroup/cpu.stat:/run/jt-cpu:ro
+      - /proc/meminfo:/run/jt-memory:ro
+      - /sys/fs/cgroup/memory.current:/run/jt-usage:ro
+      - /sys/fs/cgroup/memory.stat:/run/jt-stat:ro

@@ -1,0 +1,5 @@
+services:
+  transcodes:
+    build: !reset null
+    image: "${JT_IMAGE:?Set JT_IMAGE to the Shrinkarr image repository}:${JT_TAG:-latest}"
+    restart: unless-stopped

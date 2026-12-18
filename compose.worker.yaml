@@ -1,0 +1,34 @@
+# Standalone outbound worker. Use compose.dri.yaml or compose.nvidia.yaml as needed.
+services:
+  transcodes:
+    image: "${JT_IMAGE:?Set JT_IMAGE to the Shrinkarr image repository}:${JT_TAG:-latest}"
+    entrypoint: ["python3", "-E", "-s", "-u", "agent.py"]
+    init: true
+    restart: unless-stopped
+    user: "${JT_UID:-1000}:${JT_GID:-1000}"
+    environment:
+      JT_COORDINATOR: ${JT_COORDINATOR:?Set the coordinator URL}
+      JT_MEDIA_ROOT: /media
+    volumes:
+      - ./data:/app/data
+      - type: bind
+        source: ${JT_MEDIA_PATH:?Set the shared library path}
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/worker.token
+        target: /run/secrets/worker_token
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import time,os;assert time.time()-os.stat('/app/data/.lab/heartbeat').st_mtime<60"]
+      interval: 20s
+      timeout: 5s
+      start_period: 45s

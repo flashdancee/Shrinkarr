@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · Shrinkarr</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="login.js"></script>
+</head>
+<body class="login-screen">
+<section class="card access">
+<img src="assets/shrinkarr.svg" alt="Shrinkarr" width="178">
+<h1>Sign in</h1>
+<p id="help">Connecting to the coordinator…</p>
+<form hidden method="post">
+<input type="hidden" name="username" value="admin" autocomplete="username">
+<div id="enroll" hidden>
+<label>One-time setup code<input name="code" autocomplete="one-time-code" spellcheck="false"></label>
+<details><summary>Where is the code?</summary>
+<p>On the coordinator, open <code>data/.lab/setup-code</code> for Docker or <code>.lab/setup-code</code> for native Linux. The code changes on restart.</p>
+</details></div>
+<label><span id="prompt">Password</span><input type="password" name="password" autocomplete="current-password" maxlength="256" required></label>
+<label hidden id="repeat">Confirm password<input type="password" name="confirm" autocomplete="new-password" maxlength="256"></label>
+<div class="error" role="alert"></div>
+<button class="primary">Sign in</button>
+</form>
+<small>Local administrator · <a href="/license">GPLv3</a></small>
+</section>
+</body></html>

@@ -1,0 +1,159 @@
+"""Bounded playback warnings, independent of transcode success or failure."""
+import re
+import subprocess
+import threading
+
+# Match decoder symptoms, not generic severity tags (e.g. x265 NUMA errors).
+DAMAGE = re.compile(
+    r'error (?:(?:while|when|during) )?decoding|corrupt(?:ed)? (?:decoded |input )?(?:frame|packet)|'
+    r'packet corrupt|concealing .* errors|missing reference picture|invalid nal unit|'
+    r'invalid data found when processing input|decode_slice_header error|'
+    r'could not find ref with poc|damaged (?:frame|macroblock)|crc mismatch', re.I)
+TIMING = re.compile(r'non[- ]?monoton(?:ic|ous|ically increasing) (?:dts|timestamps)|'
+                    r'(?:dts|timestamp) discontinuity|invalid dts', re.I)
+AUDIO = re.compile(r'\b(?:audio|aist|aost|aac|ac3|eac3|dca|mp3|flac|opus|vorbis|truehd)\b', re.I)
+VIDEO = re.compile(r'\b(?:video|vist|vost|h264|hevc|mpeg[124]video|av1|vp9|vp8|nal|macroblock)\b', re.I)
+LIMIT = 32
+
+
+def observe(report, line, seconds=None):
+    if TIMING.search(line):
+        kind = 'timing'
+    elif DAMAGE.search(line):
+        kind = 'audio' if AUDIO.search(line) else 'video' if VIDEO.search(line) else 'media'
+    else:
+        return
+    windows = report.setdefault('windows', [])
+    t = None if seconds is None else round(max(0, seconds), 3)
+    for window in reversed(windows):
+        if window['kind'] != kind:
+            continue
+        if t is None and window['start'] is None:
+            return
+        if t is not None and window['start'] is not None and window['start']-2 <= t <= window['end']+8:
+            window['start'] = min(window['start'], t)
+            window['end'] = max(window['end'], t)
+            return
+    if len(windows) < LIMIT:
+        windows.append(dict(kind=kind, start=t, end=t))
+    else:
+        report['truncated'] = True
+
+
+def retained(lines):
+    # Old logs omit progress. Sample percentages are relative to a short clip.
+    report = {}
+    for line in lines:
+        observe(report, line)
+    return report
+
+
+def locate(path, kinds):
+    """Decode only the affected streams to a null sink. No temporary media."""
+    audio = bool(kinds - {'video'})
+    video = bool(kinds - {'audio'})
+    args = ['nice', '-n', '19', 'ffmpeg', '-nostdin', '-hide_banner', '-nostats',
+            '-loglevel', 'repeat+level+info', '-protocol_whitelist', 'file',
+            '-threads', '1', '-i', str(path), '-filter_threads', '1']
+    if audio:
+        args += ['-map', '0:a?', '-af', 'ashowinfo']
+    if video:
+        args += ['-map', '0:V:0?', '-vf', 'showinfo=checksum=0']
+    report = {}
+    pts = {}
+    with subprocess.Popen([*args, '-f', 'null', '-'], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True, errors='replace') as proc:
+        timer = threading.Timer(3600, proc.kill)
+        timer.start()
+        try:
+            for line in proc.stderr:
+                if 'showinfo' in line and 'pts_time:' in line:
+                    match = re.search(r'pts_time:\s*(-?\d+(?:\.\d+)?)', line)
+                    if match:
+                        pts['audio' if 'ashowinfo' in line else 'video'] = float(match[1])
+                elif '[error]' in line or '[warning]' in line or '[fatal]' in line:
+                    kind = 'audio' if AUDIO.search(line) else 'video' if VIDEO.search(line) else None
+                    observe(report, line, pts.get(kind, max(pts.values(), default=None)))
+            if proc.wait() != 0:
+                raise ValueError('Playback check failed')
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    return report
+
+
+_review_slot = threading.BoundedSemaphore(1)
+
+
+def review_clip(path, seconds):
+    """Produce a short, browser-playable copy in memory, one request at a time."""
+    if not _review_slot.acquire(blocking=False):
+        raise ValueError('Another review clip is being prepared.')
+    try:
+        result = subprocess.run([
+            'ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
+            '-ss', str(max(0, seconds - 7)), '-threads', '2', '-i', str(path),
+            '-t', '20', '-map', '0:V:0', '-map', '0:a:0?', '-map_metadata', '-1',
+            '-vf', "scale=-2:'min(720,ih)'", '-c:v', 'libx264', '-threads', '2',
+            '-preset', 'veryfast', '-crf', '19', '-maxrate', '5M', '-bufsize', '5M',
+            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
+            '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'
+        ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
+        if b'mdat' not in result.stdout:
+            raise ValueError('No playable frames.')
+        return result.stdout
+    finally:
+        _review_slot.release()
+
+
+def audio_digest(path):
+    """Hash the first compressed audio stream, independent of the video and container."""
+    result = subprocess.run([
+        'nice','-n','19','ffmpeg','-nostdin','-v','error','-protocol_whitelist','file',
+        '-i',str(path),'-map','0:a:0','-c:a','copy','-f','hash','-hash','sha256','-'
+    ],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=900)
+    match = re.fullmatch(rb'SHA256=([0-9a-f]{64})\s*',result.stdout)
+    if result.returncode or result.stderr or not match:
+        return None
+    return match[1].decode()
+
+
+def check_windows(path, history):
+    """Check the reported intervals, merging overlaps and bounding total work."""
+    points=set()
+    incomplete=False
+    for report in (history.get('playback'),history.get('originalCheck')):
+        if not report: continue
+        incomplete |= bool(report.get('truncated'))
+        for w in report.get('windows',[]):
+            if w.get('start') is None:
+                incomplete=True
+                continue
+            start=w['start']
+            end=w.get('end') or start
+            points.update((start,end))
+            if end-start>14: incomplete=True
+    windows=[]
+    for t in sorted(points):
+        if windows and t-windows[-1][0]<=10:
+            windows[-1][1]=t
+        else:
+            windows.append([t,t])
+    checked=[]
+    for first,last in windows[:LIMIT]:
+        start=max(0,first-7)
+        result=subprocess.run([
+            'nice','-n','19','ffmpeg','-nostdin','-v','level+warning','-nostats','-progress','pipe:1',
+            '-protocol_whitelist','file','-ss',str(start),'-threads','2','-i',str(path),
+            '-t',str(last-start+8),'-map','0:V:0','-map','0:a:0','-f','null','-'
+        ],capture_output=True,text=True,errors='replace',timeout=90)
+        errors=retained(result.stderr.splitlines())
+        kinds=sorted({w['kind'] for w in errors.get('windows',[])})
+        times=re.findall(r'^out_time_us=(\d+)',result.stdout,re.M)
+        frames=re.findall(r'^frame=(\d+)',result.stdout,re.M)
+        covered=bool(times and frames and int(frames[-1]) and int(times[-1])/1e6>=last-start)
+        if not covered or result.returncode or (re.search(r'\[(error|fatal)\]',result.stderr) and not kinds):
+            incomplete=True
+        checked.append(dict(start=first,end=last,kinds=kinds,covered=covered))
+    return checked, bool(incomplete or not windows or len(windows)>LIMIT)
