@@ -167,6 +167,66 @@ class ReplacementTest(unittest.TestCase):
             self.assertEqual(windows,[dict(start=12,end=15,covered=True,kinds=['audio'])])
             self.assertEqual(run.call_count,1)
 
+    def test_recheck_resolves_untimed_encoder_warning_without_download(self):
+        self.h['playback']=dict(windows=[dict(kind='video',start=None,end=None)])
+        self.h['originalCheck']=dict(windows=[dict(kind='video',start=.751,end=.959)])
+        new=self.path.with_name('Imported.mkv')
+        new.write_bytes(b'imported')
+        req=self.h['replacement']=dict(status='Check incomplete',title='Imported',service='Sonarr',
+            result=dict(file=new.name,signature=w.stamp(new)[:4],windows=[],identical=False,
+                        importedHash='a'*64,incomplete=True))
+        self.service.config.clear()
+        self.request('recheck')
+        self.assertEqual(req['status'],'Verifying')
+        with self.assertRaises(r.Problem): self.request('recheck')
+        with self.assertRaises(r.Problem): self.request('search')
+        with patch.object(r.subprocess,'run') as run:
+            run.return_value.stdout='frame=210\nout_time_us=8900000\n'
+            run.return_value.stderr=''
+            run.return_value.returncode=0
+            self.service.verify(self.lab,self.h)
+            self.assertEqual(run.call_count,1)
+            self.assertIn(str(new),run.call_args.args[0])
+        self.api.assert_not_called()
+        self.assertEqual(req['status'],'No errors detected at checked times')
+        self.assertEqual(req['result']['importedHash'],'a'*64)
+        self.assertFalse(req['result']['incomplete'])
+        self.assertEqual(req['result']['windows'],[dict(start=.751,end=.959,kinds=[],covered=True)])
+        with self.assertRaises(r.Problem): self.request('recheck')
+
+    def test_recheck_preserves_previous_result_if_file_changes(self):
+        result=dict(file=self.path.name,signature=w.stamp(self.path)[:4],windows=[],incomplete=True,identical=False)
+        req=self.h['replacement']=dict(status='Check incomplete',result=result,title='Imported')
+        self.request('recheck')
+        self.path.write_bytes(b'changed')
+        with patch.object(r.playback,'check_windows') as check:
+            self.service.verify(self.lab,self.h)
+            check.assert_not_called()
+        self.assertEqual(req['status'],'Recheck failed')
+        self.assertIs(req['result'],result)
+        self.api.assert_not_called()
+
+    def test_unresolved_warnings_and_failed_decodes_stay_incomplete(self):
+        unknown=dict(kind='video',start=None)
+        timed=dict(kind='video',start=0)
+        h=dict(playback=dict(windows=[unknown]))
+        with patch.object(r.subprocess,'run') as run:
+            run.return_value.stdout='frame=200\nout_time_us=8000000\n'
+            run.return_value.stderr=''
+            run.return_value.returncode=0
+            for report in (dict(windows=[dict(kind='audio',start=0)]),dict(windows=[timed,unknown]),
+                           dict(windows=[timed],truncated=True),dict(failed=True),{}):
+                h['originalCheck']=report
+                self.assertTrue(r.playback.check_windows(self.path,h)[1])
+            h['originalCheck']=dict(windows=[timed])
+            self.assertFalse(r.playback.check_windows(self.path,h)[1])
+            for rc,stderr in [(1,''),(0,'[error] unexpected failure')]:
+                run.return_value.returncode=rc
+                run.return_value.stderr=stderr
+                windows,partial=r.playback.check_windows(self.path,h)
+                self.assertTrue(partial)
+                self.assertFalse(windows[0]['covered'])
+
     def test_movie_import_with_different_audio(self):
         self.m.update(type='Movie',size=8e-9)
         self.f.update(size=6)

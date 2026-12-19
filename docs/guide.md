@@ -134,6 +134,8 @@ Use **Test connection** for Jellyfin or **Test TMDB** to check credentials in Se
 
 Times are approximate. Shrinkarr uses the latest full encode progress and groups nearby warnings. Start playback several seconds earlier. Older logs and sample clips may have no usable time. For a flagged replacement, **Review details → Check original** runs a low-priority, read-only FFmpeg pass on the affected streams in the configured archive. One file can be checked at a time, with a one-hour limit. The check discards decoded frames and records any warning times separately. A clean check does not guarantee glitch-free playback. Keep the original until you have reviewed both copies.
 
+If an imported file shows **Playback check incomplete**, open **Review details**. When the encoder missed a timestamp, use **Files and safety copies → Check original** to look for the same type of warning in the archive. Once a time is available, choose **Recheck replacement**. Shrinkarr checks the flagged intervals in the same imported file without requesting another download. A green result covers only those intervals.
+
 Open **Logs → Transcode logs** for an active encode, the current preview or the last 20 jobs. The viewer shows the latest 128 KiB and filters those lines for warnings and errors, audio and subtitle choices or video and hardware details. **Hardware detection** shows diagnostics from the latest GPU tests. **Download log** saves the entire retained file. Review paths and filenames before sharing logs.
 
 Each new job log is limited to 8 MiB. When full, the worker keeps the opening settings and most recent output. Up to 160 MiB of completed logs are retained, plus the active job or current preview. Older jobs have a summary in History.
@@ -160,7 +162,7 @@ The [Compose quick start](../README.md#docker-compose-on-linux) uses the public 
 
 | Tag | What it runs |
 | --- | --- |
-| `v1.1.0` | A specific published release. Use this to control when you upgrade. |
+| `v1.1.1` | A specific published release. Use this to control when you upgrade. |
 | `latest` | The most recent successful build from `main`. |
 | `dev` | The most recent successful build from `dev`. Use separate test data. |
 | `sha-<full commit ID>` | A particular published build for testing or rollback. |
@@ -319,7 +321,7 @@ Use one dashboard as the coordinator. It owns the queue, job records, output fol
 ```dotenv
 COMPOSE_FILE=compose.worker.yaml:compose.dri.yaml
 JT_IMAGE=ghcr.io/flashdancee/shrinkarr
-JT_TAG=v1.1.0
+JT_TAG=v1.1.1
 JT_COORDINATOR=http://10.42.0.10:8765
 JT_MEDIA_PATH=/path/to/library
 JT_DRI_DEVICE=/dev/dri/renderD128

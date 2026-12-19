@@ -302,6 +302,27 @@ test('replacement states show the real filenames, separate the old warning and p
  assert.match(view(),/Identical audio · review playback/)
 })
 
+test('replacement review uses archive times and allows incomplete checks to be retried',()=>{
+ const run=load()
+ run(`const item={job:'abc',status:'Completed',detail:'output · Original archived at /archive/test.mkv',
+  playback:{windows:[{kind:'video',start:null,end:null}]},originalCheck:{windows:[{kind:'video',start:.751,end:.959}]},
+  replacement:{service:'Sonarr',status:'Check incomplete',result:{file:'new.mkv',incomplete:true,
+   windows:[{start:.751,end:.959,kinds:[],covered:true}]}}}`)
+ const view=()=>run("playbackWarning(item,'full')")
+ assert.match(view(),/video warning · 00:00:00\.751–00:00:00\.959/)
+ assert.match(view(),/Compare at 00:00:00\.751/)
+ assert.match(view(),/Recheck replacement/)
+ assert.match(view(),/encoder missed a timestamp/)
+ assert.doesNotMatch(view().split('</section>')[0],/Time unavailable|Passed|00:00:00–00:00:00/)
+ run("item.replacement.status='Verifying'")
+ assert.match(view(),/Rechecking the imported replacement/)
+ assert.doesNotMatch(view(),/Try another release|Recheck replacement/)
+ run("item.replacement.status='No errors detected at checked times';item.replacement.result.incomplete=false")
+ assert.match(view(),/import-review clean/)
+ assert.match(view(),/Passed · 00:00:00\.751–00:00:00\.959/)
+ assert.doesNotMatch(view(),/Recheck replacement/)
+})
+
 test('filtered History hides cleared warnings, keeps job indices and totals, and offers restore',()=>{
  const run=load()
  run(`

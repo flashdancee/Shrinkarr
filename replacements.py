@@ -241,6 +241,15 @@ class Replacements:
             require(h and h.get('playback',{}).get('windows') and (h.get('healthReview') or
                     h['status']=='Completed' and ' · Original archived at ' in h['detail']),'Select a completed replacement with playback warnings.')
             previous=h.get('replacement')
+            if b['action']=='recheck':
+                require(previous and previous.get('result',{}).get('incomplete') and previous['status']!='Verifying',
+                        'Select an incomplete replacement check.')
+                require(lab.checking_playback!=h['job'],'Wait for the original check to finish.')
+                h.pop('cleared',None)
+                previous['status']='Verifying'
+                lab.save()
+                self.wake.set()
+                return dict(message='Rechecking the imported file. No download requested.')
             if b['action']=='verify':
                 require(previous and not previous.get('result') and previous['status']!='Verifying','No pending replacement to check.')
                 h.pop('cleared',None)
@@ -248,7 +257,8 @@ class Replacements:
                 lab.save()
                 self.wake.set()
                 return dict(message='Checking the media manager for an import.')
-            require(not previous or previous.get('result'),'Wait for verification before requesting another release.')
+            require(not previous or previous.get('result') and previous['status']!='Verifying',
+                    'Wait for verification before requesting another release.')
             m=lab.items[str(h['id'])]
             tv=m['type']=='TV'
             name='Sonarr' if tv else 'Radarr'
@@ -338,6 +348,7 @@ class Replacements:
     def verify(self,lab,h):
         from worker import media_root,media_path,stamp
         request=h['replacement']
+        prior_result=request.get('result')
         def update(status,result=None,filename=None):
             with lab.lock:
                 if not any(x is h for x in lab.history) or h['replacement'] is not request:
@@ -352,7 +363,23 @@ class Replacements:
                 else: request.pop('importedFile',None)
                 request['status']=status
                 lab.save()
+        def finish(result):
+            issue=any(w['kinds'] for w in result['windows'])
+            status=('Playback errors detected' if issue else 'Check incomplete' if result['incomplete'] else
+                    'Identical audio' if result['identical'] else 'No errors detected at checked times')
+            update(status,result)
         try:
+            if prior_result:
+                # Reuse fingerprints only while the imported file is unchanged.
+                with lab.lock:
+                    m=lab.items[str(h['id'])]
+                    path=media_path(m).with_name(prior_result['file'])
+                    media=media_root(m)
+                before=stamp(path,media)
+                require(before[:4]==prior_result['signature'],'Import changed.')
+                windows,partial=playback.check_windows(path,h)
+                require(before==stamp(path,media),'Import changed.')
+                return finish(dict(prior_result,windows=windows,incomplete=partial))
             with lab.lock:
                 config=self.config.get(request['service'])
                 if not config: return update('Connection required')
@@ -379,11 +406,8 @@ class Replacements:
                 prior=None
             require(before==stamp(path,media_root(m)),'Import changed.')
             same=bool(new and prior and new==prior)
-            issue=any(w['kinds'] for w in windows)
-            status=('Playback errors detected' if issue else 'Identical audio' if same else
-                    'Check incomplete' if partial else 'No errors detected at checked times')
-            update(status,dict(file=path.name,signature=before[:4],source=source,originalHash=prior,
+            finish(dict(file=path.name,signature=before[:4],source=source,originalHash=prior,
                               importedHash=new,identical=same,windows=windows,incomplete=partial))
         except (Problem,OSError,http.client.HTTPException,ValueError,TypeError,AttributeError,
                 KeyError,RuntimeError,subprocess.SubprocessError):
-            update('Retrying import check')
+            update('Recheck failed' if prior_result else 'Retrying import check')
