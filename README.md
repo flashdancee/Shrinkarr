@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><strong>v1.0</strong></a> ·
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
   <a href="#linux-quick-start"><strong>Linux</strong></a> ·
   <a href="#docker-compose-on-linux"><strong>Docker Compose</strong></a> ·
   <a href="#encoding"><strong>Encoders</strong></a> ·
@@ -54,16 +54,20 @@ Open the [local dashboard](http://127.0.0.1:8765/#dashboard). On a systemd deskt
 
 ## Docker Compose on Linux
 
-Build from source below or [configure an existing image](docs/guide.md#container-images). The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
-
-From the source directory, choose a media directory. By default, Compose mounts it read-only and keeps settings, logs and output under `./data/`. Stop any other instance using port 8765 first.
+For Linux on amd64, download [compose.yaml](compose.yaml) and [compose.registry.yaml](compose.registry.yaml) into the same directory. The [public image](https://github.com/flashdancee/Shrinkarr/pkgs/container/shrinkarr) works without a GitHub login. Replace the media path below and run the commands from that directory.
 
 ```bash
 mkdir -p data
 export JT_UID="$(id -u)" JT_GID="$(id -g)"
 export JT_MEDIA_PATH=/absolute/path/to/media
-docker compose up -d --build
+export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=v1.0
+docker compose -f compose.yaml -f compose.registry.yaml up -d --no-build
+docker compose -f compose.yaml -f compose.registry.yaml exec transcodes cat /app/data/.lab/setup-code
 ```
+
+The last command shows the one-time code for a fresh installation. The example pins v1.0. Use [`latest` for stable builds or `dev` for testing](docs/guide.md#container-images). To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
+
+Compose mounts media read-only and keeps settings, logs and output under `./data/`. The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
 
 Open the [local dashboard](http://127.0.0.1:8765/#dashboard) and browse to `/media` inside the container. [Get the first sign-in code](docs/guide.md#first-sign-in-and-setup). Keep it bound to loopback and use an [SSH tunnel](docs/guide.md#docker-hosts-and-mounts) for remote access.
 

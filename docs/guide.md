@@ -159,19 +159,23 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Container images
 
-Build from the source directory with the [Compose quick start](../README.md#docker-compose-on-linux). To use the same local image for a worker, build it on each host with `docker build -t shrinkarr:local .` and set `JT_IMAGE=shrinkarr` and `JT_TAG=local` in the worker's private `.env`.
+The [Compose quick start](../README.md#docker-compose-on-linux) uses the public Linux amd64 image. For a coordinator using `compose.registry.yaml` or a worker using `compose.worker.yaml`, set `JT_IMAGE=ghcr.io/flashdancee/shrinkarr` and choose a `JT_TAG`. Save both in your private Compose `.env` to keep them across terminal sessions.
 
-If you have a published image, set `JT_IMAGE` to its full repository name without a tag. **Upgrading an existing registry or worker installation** requires setting this variable before the next Compose command. Keep your existing repository name, tag, device overlays, mounts and network settings. Base Compose builds from source without this variable.
+| Tag | What it runs |
+| --- | --- |
+| `v1.0` | A specific release. Use this to control when you upgrade. |
+| `latest` | The most recent successful build from `main`. |
+| `dev` | The most recent successful build from `dev`. Use separate test data. |
+| `sha-<full commit ID>` | A particular published build for testing or rollback. |
 
-The included GitHub workflow builds Linux amd64 images under the lowercased repository name in GHCR. For a public repository, set the Actions variable `PUBLISH_CONTAINER=true` to enable the workflow. Private repositories publish by default. When enabled, a push to main publishes `latest` and a commit tag. A version tag also publishes the corresponding image tag. For private images, authenticate with a package reader account before pulling. Keep credentials out of Compose and Git.
+Publication leaves running installations alone. Wait until the queue is idle and follow the [upgrade instructions](#upgrades-and-rollback) before pulling a newer image. Keep existing mounts, device overlays and network settings. With the base and registry files only, run these commands from the configured Compose directory.
 
 ```bash
-# Example values only. Use your own image repository and a published tag.
-export JT_IMAGE=ghcr.io/example/shrinkarr
-export JT_TAG=sha-REPLACE_WITH_FULL_COMMIT
 docker compose -f compose.yaml -f compose.registry.yaml pull
 docker compose -f compose.yaml -f compose.registry.yaml up -d --no-build
 ```
+
+For a local build, run `docker build -t shrinkarr:local .` from the source directory on each host. Use `JT_IMAGE=shrinkarr` and `JT_TAG=local` for that worker. Base Compose builds the coordinator from source without either variable.
 
 The registry overlay enables `restart: unless-stopped`. See [upgrades and rollback](#upgrades-and-rollback) before changing versions.
 
@@ -254,8 +258,8 @@ Use one dashboard as the coordinator. It owns the queue, job records, output fol
 
 ```dotenv
 COMPOSE_FILE=compose.worker.yaml:compose.dri.yaml
-JT_IMAGE=shrinkarr
-JT_TAG=local
+JT_IMAGE=ghcr.io/flashdancee/shrinkarr
+JT_TAG=v1.0
 JT_COORDINATOR=http://10.42.0.10:8765
 JT_MEDIA_PATH=/path/to/library
 JT_DRI_DEVICE=/dev/dri/renderD128

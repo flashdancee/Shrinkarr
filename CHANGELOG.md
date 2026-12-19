@@ -1,6 +1,14 @@
-# Shrinkarr releases
+# Shrinkarr changelog
 
-## v1.0
+## Unreleased
+
+### Added
+
+- GitHub Actions runs the Python and JavaScript tests and validates Compose configurations before publishing an image.
+- Successful pushes to `dev` publish the development image. Successful pushes to `main` update `latest`. Release tags keep their own versioned images.
+- The Docker quick start includes a prebuilt image and instructions for choosing a release.
+
+## v1.0 — 2026-12-18
 
 First public release for Linux and Docker Compose. The coordinator and workers report version 1.0.0 and use worker protocol 1.
 

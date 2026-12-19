@@ -1,5 +1,15 @@
 # Release checklist
 
+## Development and releases
+
+Work directly on `dev`. Record user-visible changes under [Unreleased](../CHANGELOG.md#unreleased) as you go. Before a release, set the software version in `pool.py`, move those notes under a dated version heading and start a new Unreleased section. Keep worker protocol changes separate from software version changes.
+
+Open a pull request from `dev` to `main` when the development build is ready. Review the diff, wait for **Tests and Compose** and finish the integration checks below. Keep `dev` available after merging. Fast-forward it to the merged `main` before starting the next iteration.
+
+GitHub Actions tests pull requests without publishing. On pushes to `dev`, `main` and version tags, passing tests and Compose checks allow the container job to run in the public repository. It checks a fresh install before publishing to GHCR. The [image tags](guide.md#container-images) distinguish the two branches and individual versions.
+
+After checking the stable build, create a new annotated version tag on that exact commit, for example `v1.1.0`. Push the tag and verify the matching image. Never move an existing release tag. Publish the GitHub release using the changelog entry and a checksum of the attached archive.
+
 ## Prepare a source snapshot
 
 1. Review the tracked paths with `git ls-files`. Review the staged diff,
