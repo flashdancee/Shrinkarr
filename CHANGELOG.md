@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Target version **1.1.0** · Worker protocol 1
+## v1.1.0 — 2026-12-19
+
+Worker protocol 1 remains compatible with v1.0 for ordinary encodes. Update all workers for distributed Quality Lab and Library Health checks.
 
 ### Added
 

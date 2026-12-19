@@ -55,12 +55,12 @@ Docker Compose on Linux amd64 is the supported installation. A CPU is sufficient
 mkdir -p data
 export JT_UID="$(id -u)" JT_GID="$(id -g)"
 export JT_MEDIA_PATH=/absolute/path/to/media
-export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=latest
+export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=v1.1.0
 docker compose -f compose.yaml -f compose.registry.yaml up -d --no-build
 docker compose -f compose.yaml -f compose.registry.yaml exec transcodes cat /app/data/.lab/setup-code
 ```
 
-The last command shows the one-time code for a fresh installation. This example follows the stable channel. For the 1.1.0 candidate, build from this checkout or use [`dev` after publication](docs/guide.md#container-images) with separate data. Pin a version tag after it has been published. To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
+The last command shows the one-time code for a fresh installation. This example pins v1.1.0. Use [`latest` for the stable channel or `dev` for testing](docs/guide.md#container-images). Keep test data separate. To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
 
 Compose mounts media read-only and keeps settings, logs and output under `./data/`. The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
 

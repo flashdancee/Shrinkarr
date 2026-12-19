@@ -160,7 +160,7 @@ The [Compose quick start](../README.md#docker-compose-on-linux) uses the public 
 
 | Tag | What it runs |
 | --- | --- |
-| `vX.Y.Z` | A specific published release. Verify the tag exists before pinning it. |
+| `v1.1.0` | A specific published release. Use this to control when you upgrade. |
 | `latest` | The most recent successful build from `main`. |
 | `dev` | The most recent successful build from `dev`. Use separate test data. |
 | `sha-<full commit ID>` | A particular published build for testing or rollback. |
@@ -319,7 +319,7 @@ Use one dashboard as the coordinator. It owns the queue, job records, output fol
 ```dotenv
 COMPOSE_FILE=compose.worker.yaml:compose.dri.yaml
 JT_IMAGE=ghcr.io/flashdancee/shrinkarr
-JT_TAG=latest
+JT_TAG=v1.1.0
 JT_COORDINATOR=http://10.42.0.10:8765
 JT_MEDIA_PATH=/path/to/library
 JT_DRI_DEVICE=/dev/dri/renderD128
