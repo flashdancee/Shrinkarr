@@ -64,6 +64,10 @@ jobs:
           assert server.DashboardAuth(worker.LAB).bootstrap.is_file()
           assert all(path.is_file() for path in server.FILES.values())
           assert pool.REVISION == sys.argv[1]' "$GITHUB_SHA"
+      - name: Score a synthetic encode with the packaged Quality Lab
+        run: |
+          docker run --rm -i --network none --read-only --cap-drop ALL \
+            --tmpfs /tmp --entrypoint python3 "$IMAGE:sha-$GITHUB_SHA" - < tests/image_quality.py
       - name: Publish to GitHub Container Registry
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

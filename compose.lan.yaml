@@ -1,7 +1,7 @@
 services:
   transcodes:
     ports: !override
-      - "${JT_LISTEN_IP:-0.0.0.0}:8765:8765"
+      - "${JT_LISTEN_IP:-0.0.0.0}:${JT_PORT:-8765}:8765"
     environment:
       JT_ALLOWED_CIDR: ${JT_ALLOWED_CIDR:?Set a private IPv4 subnet for dashboard access}
       JT_ALLOWED_CLIENT: "${JT_ALLOWED_CLIENT:-}"

@@ -19,7 +19,7 @@ from worker import browse_folders, folder_type, ROOT, LAB, Lab, folder, check, s
 
 TYPES={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.ttf':'font/ttf'}
-FILES={'/'+n:ROOT/'live'/n for n in ('index.html','login.html','login.js','setup.js','app.js','icons.js','style.css','api.js')}
+FILES={'/'+n:ROOT/'live'/n for n in ('index.html','login.html','login.js','setup.js','studio.js','studio.css','app.js','icons.js','style.css','api.js')}
 FILES.update({'/assets/'+n:ROOT/'web/assets'/n for n in ('mark.svg','shrinkarr.svg','tmdb.svg','favicon.svg','AdwaitaSans-Regular.ttf')})
 FILES['/']=FILES['/index.html']
 FILES['/license']=ROOT/'LICENSE'
@@ -47,16 +47,48 @@ def private_client(value):
     return client
 
 
-def permitted(peer,host,port,subnet,client=None):
-    # Check the TCP peer, never a forwarded address supplied in a request.
-    if subnet is None:
-        return host==f'127.0.0.1:{port}'
-    if peer=='127.0.0.1':
-        return host==f'127.0.0.1:{port}'
-    source=ipaddress.IPv4Address(peer)
-    if source not in subnet and source!=client:
-        return False
-    addr,_,number=(host or '').partition(':')
+def trusted_origins(value):
+    """Exact browser origins, one scheme per authority. Never trust forwarded headers."""
+    origins={}
+    if not value:
+        return origins
+    for raw in value.split(','):
+        origin=raw.strip().lower()
+        match=re.fullmatch(r'(https?)://([a-z0-9.-]+)(?::([0-9]{1,5}))?',origin)
+        if not match:
+            raise ValueError('JT_TRUSTED_ORIGINS needs comma-separated HTTP(S) origins without paths.')
+        scheme,name,number=match.groups()
+        if len(name)>253 or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part)
+                                   for part in name.split('.')):
+            raise ValueError('Invalid trusted hostname.')
+        default=443 if scheme=='https' else 80
+        port=int(number) if number else default
+        if not 1<=port<=65535:
+            raise ValueError('Invalid trusted port.')
+        host=name if port==default else f'{name}:{port}'
+        if host in origins and origins[host]!=scheme:
+            raise ValueError('Use only one scheme for a trusted host and port.')
+        origins[host]=scheme
+    return origins
+
+
+def permitted(peer,host,port,subnet,client=None,origins=None,public_port=None):
+    # The base Compose mapping is loopback only. LAN mode also checks the TCP peer.
+    if not host:return False
+    host=host.lower()
+    if subnet is not None and peer!='127.0.0.1':
+        source=ipaddress.IPv4Address(peer)
+        if source not in subnet and source!=client:
+            return False
+    if host in (origins or {}):
+        return True
+    if peer=='127.0.0.1' and host==f'127.0.0.1:{port}':
+        return True
+    port=public_port or port
+    if subnet is None or peer=='127.0.0.1':
+        return host==('127.0.0.1' if port==80 else f'127.0.0.1:{port}')
+    addr,sep,number=host.partition(':')
+    if not sep:number='80'
     if number!=str(port):
         return False
     try:
@@ -79,7 +111,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type',kind)
         if cookie is not None:
             age=LIFETIME if cookie else 0
-            self.send_header('Set-Cookie',f'{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}')
+            secure='; Secure' if self.request_origin().startswith('https://') else ''
+            self.send_header('Set-Cookie',f'{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}')
         if attachment: self.send_header('Content-Disposition',f'attachment; filename="{attachment}"')
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','private, max-age=300' if kind in ('image/webp','image/jpeg','image/png') else 'no-store')
@@ -90,10 +123,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.command!='HEAD':
             self.wfile.write(data)
 
+    def request_origin(self):
+        host=self.headers['Host'].lower()
+        return self.server.origins.get(host,'http')+'://'+host
+
     def allowed(self):
         hosts=self.headers.get_all('Host',[])
         return len(hosts)==1 and permitted(self.client_address[0],hosts[0],self.server.server_port,
-                                           self.server.allowed_subnet,self.server.allowed_client)
+                                           self.server.allowed_subnet,self.server.allowed_client,
+                                           self.server.origins,self.server.public_port)
 
     def do_GET(self):
         if not self.allowed():
@@ -153,9 +191,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith('/comparison/'):
             job=url.path[12:]
             with lab.lock:
-                if not lab.preview or job!=lab.preview['job']:
-                    return self.send_error(404)
-                path=safe_dir(job)/'pair.webm'
+                if job in lab.studio.clips:
+                    path=lab.studio.clips[job]
+                elif lab.preview and job==lab.preview['job']:
+                    path=safe_dir(job)/'pair.webm'
+                else:return self.send_error(404)
                 if path.resolve()!=path or not path.is_file():
                     return self.send_error(404)
                 f=path.open('rb')
@@ -219,8 +259,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path=='/api/worker':
             return self.worker_post()
-        if (not self.allowed() or self.path not in ('/api/session','/api/action','/api/jellyfin','/api/workers','/api/review','/api/replacements') or
-            self.headers.get_all('Origin',[])!=['http://'+self.headers['Host']] or
+        if (not self.allowed() or self.path not in ('/api/session','/api/action','/api/jellyfin','/api/workers','/api/review','/api/studio','/api/replacements') or
+            self.headers.get_all('Origin',[])!=[self.request_origin()] or
             self.headers.get('Content-Type')!='application/json'):
             return self.send_error(403)
         auth=self.server.auth
@@ -241,6 +281,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(dict(error=str(e)),code=403)
                 except OSError:
                     return self.reply(dict(error='Could not save administrator settings.'),code=500)
+            if self.path=='/api/studio': return self.reply(lab.studio.request(body))
             if self.path=='/api/replacements':
                 try:
                     return self.reply(lab.replacements.request(lab,body))
@@ -248,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(dict(error=str(e)),code=400)
             if self.path=='/api/review':
                 try:
-                    clip=lab.review_clip(body)
+                    clip=lab.studio.review(body) if body.get('health') else lab.review_clip(body)
                 except (TypeError,KeyError,ValueError,OSError,IndexError,RuntimeError,subprocess.SubprocessError):
                     return self.reply(dict(error='Clip unavailable'),code=422)
                 return self.reply(clip,'video/mp4')
@@ -274,6 +315,10 @@ if __name__=='__main__':
     with ThreadingHTTPServer((bind,args.parse_args().port),Handler) as server:
         with (folder(LAB)/'server.lock').open('a') as mutex:
             fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            server.origins=trusted_origins(os.environ.get('JT_TRUSTED_ORIGINS'))
+            server.public_port=int(os.environ.get('JT_PORT',server.server_port))
+            if not 1<=server.public_port<=65535:
+                raise ValueError('JT_PORT must be between 1 and 65535.')
             server.allowed_subnet=private_subnet(os.environ.get('JT_ALLOWED_CIDR'))
             server.allowed_client=private_client(os.environ.get('JT_ALLOWED_CLIENT'))
             if server.allowed_client and not server.allowed_subnet:
@@ -281,6 +326,7 @@ if __name__=='__main__':
             server.auth=DashboardAuth(LAB)
             lab=Lab()
             lab.hardware=encoders.detect()
+            threading.Thread(target=lab.studio.loop,daemon=True).start()
             threading.Thread(target=lab.pool.maintenance,daemon=True).start()
             threading.Thread(target=lab.replacements.monitor,args=(lab,),daemon=True).start()
             lab.lock_fds=(mutex.fileno(),)

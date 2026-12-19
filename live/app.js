@@ -1,8 +1,8 @@
 'use strict'
 const $=s=>document.querySelector(s)
 const dialog=$('#dialog'), popup=$('#popup')
-const pages=['Dashboard','Library','Queue','Profiles','History','Logs','Settings']
-const page=()=>location.hash==='#settings/workers'?'Settings':pages.find(p=>p.toLowerCase()===location.hash.slice(1))||'Dashboard'
+const pages=['Dashboard','Library','Queue','Profiles','History','Logs','Quality Lab','Library Health','Analytics','Automation','Settings']
+const page=()=>location.hash==='#settings/workers'?'Settings':pages.find(p=>p.toLowerCase().replace(' ','-')===location.hash.slice(1))||'Dashboard'
 const selected=new Set()
 let query='',filter='All',toastTimer,dragId
 const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'})
@@ -111,7 +111,7 @@ function scanStatus(){
  if(!s.running){
   const path=s.folder!==mediaSource?' · '+escapeText(s.folder):''
   const mode=s.scanMode&&s.scanMode!=='quick'?' · '+scanModes[s.scanMode]:''
-  return `<div class="scan-progress" role="status">${escapeText(s.message)}${path} · ${scanKinds[s.mediaType]||scanKinds.auto}${mode} · ${s.found.toLocaleString()} ready · ${s.errors.toLocaleString()} unreadable</div>`
+  return `<div class="scan-progress" role="status">${escapeText(s.message)}${s.held?' · '+s.held+' files need review in Excluded':''}${path} · ${scanKinds[s.mediaType]||scanKinds.auto}${mode} · ${s.found.toLocaleString()} ready · ${s.errors.toLocaleString()} unreadable</div>`
  }
  return `<section class="card scan-hero" aria-label="Folder scan">
  <div class="scan-art"></div>
@@ -505,9 +505,9 @@ function refreshResources(){
 }
 function sidebar(){
  const warnings=state.history.filter(h=>!h.cleared&&hasWarning(h)).length
- const link=p=>`<a href="#${p.toLowerCase()}" title="${p}" aria-label="${p}" ${page()===p?'aria-current="page"':''}>${icon(p.toLowerCase(),20)}<span>${p}</span>${p==='Queue'?`<b>${state.queue.length}</b>`:p==='History'&&warnings?`<b class="warning-count" title="Playback warnings">${warnings}</b>`:''}</a>`
+ const link=p=>`<a href="#${p.toLowerCase().replace(' ','-')}" title="${p}" aria-label="${p}" ${page()===p?'aria-current="page"':''}>${icon(p.toLowerCase(),20)}<span>${p}</span>${p==='Queue'?`<b>${state.queue.length}</b>`:p==='History'&&warnings?`<b class="warning-count" title="Playback warnings">${warnings}</b>`:''}</a>`
  $('#sidebar').innerHTML=`<div class="brand"><img src="assets/shrinkarr.svg" alt="Shrinkarr"><img class="symbol" src="assets/mark.svg" alt="Shrinkarr"></div>
- <nav>${pages.slice(0,6).map(link).join('')}<hr>${link('Settings')}</nav>
+ <nav>${pages.slice(0,6).map(link).join('')}<hr>${pages.slice(6,-1).map(link).join('')}<hr>${link('Settings')}</nav>
  <a class="system"><div></div>
  <small>CPU<strong id="cpu"></strong></small><div class="meter"><div></div></div>
  <small>Memory<strong id="ram"></strong></small><div class="meter"><div></div></div></a>
@@ -729,7 +729,7 @@ function matchingFiles(){
  const candidates=available().filter(m=>(!mediaSource||page()!=='Library'||filePath(m).startsWith(mediaSource+'/'))&&m.id!==state.active?.id&&!state.others?.some(a=>a.id===m.id)&&!queued.has(m.id)&&
   (filter==='Excluded'?excluded.has(m.id):!excluded.has(m.id)&&(filter==='All'||filter===m.type||filter==='HDR'&&m.hdr))&&
   matchesSource(m)&&(!term||(m.title+' '+m.subtitle).toLowerCase().includes(term)))
- const matches=candidates.filter(m=>m.kbps>=state.threshold)
+ const matches=candidates.filter(m=>m.kbps>=state.threshold||filter==='Excluded'&&m.reviewSource)
  return {matches,below:candidates.length-matches.length}
 }
 function visible(){return matchingFiles().matches.sort(compareFiles)}
@@ -796,7 +796,7 @@ function bitrateCell(kbps,peak=false){
 }
 function episodeRow(m,child){
  const label=child?`<span class="episode-name">${m.subtitle}</span>`:media(m)
- return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${m.title} ${m.subtitle}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}</div></td>
+ return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${m.title} ${m.subtitle}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}${m.reviewSource?'<span class="badge b2">Check source</span>':''}</div></td>
  ${sourceCell(m)}<td>${size(m.size)}</td>${bitrateCell(m.kbps)}
  <td>${savingText(m)}</td><td>${badge(profileId(m.id))}</td>
  <td>${tool('edit','Title settings for '+m.title+' '+m.subtitle,'edit',m.id,'plain')}</td></tr>`
@@ -806,7 +806,7 @@ function groupRow(g){
  const m=g.files[0],s=g.source,open=isOpen(g)
  const count=g.files.length,n=g.files.reduce((v,f)=>v+selected.has(f.id),0)
  const idx=Math.min(episodePage.get(g.id)||0,Math.ceil(count/EPISODES)-1)
- const sub=count+(count===1?' episode':' episodes')+(n?' · '+n+' selected':'')
+ const sub=count+(count===1?' episode':' episodes')+(g.files.some(f=>f.reviewSource)?' · Check source':'')+(n?' · '+n+' selected':'')
  const header=`<tr class="series-row" data-group="${g.id}"><td><div class="row">
  <input type="checkbox" data-series="${g.id}" aria-label="Select ${count} matching episodes of ${m.title}" ${n===count?'checked':n?'data-partial':''}>
  <button type="button" class="bare series-toggle" data-action="expand" data-id="${g.id}" aria-expanded="${open}" aria-label="${open?'Collapse':'Expand'} ${m.title}">
@@ -1152,7 +1152,7 @@ function replacementStatus(h,full,index){
  <details class="review-fold"><summary>Files and safety copies</summary>
  <p>Archived original · ${escapeText(archive)}</p>
  ${[...(h.priorReplacements||[]),r].map(x=>`<p>${escapeText(x.service)} · ${escapeText(x.title)}</p><p>Safety copy · ${escapeText(x.backup)}</p>`).join('')}
- ${h.originalCheck?.windows?.length?'Archived original warnings'+playbackTimes(h.originalCheck,32):state.checkingPlayback===h.job?'Checking original…':button('checkPlayback','Check original','scan','',h.job)}
+ ${h.healthReview?'':h.originalCheck?.windows?.length?'Archived original warnings'+playbackTimes(h.originalCheck,32):state.checkingPlayback===h.job?'Checking original…':button('checkPlayback','Check original','scan','',h.job)}
  </details>`
 }
 function playbackWarning(h,view='compact',index){
@@ -1173,7 +1173,7 @@ function playbackWarning(h,view='compact',index){
   original?'The check did not reproduce the warning. Review the encode anyway.':''
  return `<div class="review review-full">${top}
  <div>Audio or video may skip, freeze or fall out of sync. Check playback a few seconds before each approximate time.${archived?' Keep the original until you’ve reviewed both copies.':''}</div>
- <div>Encoder warnings${playbackTimes(h.playback,32,reviewJob)}</div>
+ <div>${h.healthReview?'Health warnings':'Encoder warnings'}${playbackTimes(h.playback,32,reviewJob)}</div>
  ${note?`<div>${note}</div>`:''}
  ${confirmed?`<div>Archived original${times}</div>`:''}
  ${archived?
@@ -1267,7 +1267,7 @@ function historyPage(){
  ${state.history.map((h,i)=>{
  if(!shown(h))return ''
  const m=catalog[h.id]
- return `<div class="jobrow"><div class="job-pick"><input type="checkbox" data-log-pick value="${escapeText(h.job)}" aria-label="Select ${escapeText(m.title+' '+m.subtitle)}" ${pending(h)?'disabled':''}>${media(m)}</div><div>${new Date(h.at).toLocaleString()}<small>${h.machine?escapeText(h.machine)+' · ':''}${size(m.size)} ${h.out?'→ '+size(h.out)+' · '+Math.abs(Math.round(100*(1-h.out/m.size)))+'% '+(h.out<m.size?'smaller':'larger'):''}</small></div>
+ return `<div class="jobrow"><div class="job-pick"><input type="checkbox" data-log-pick value="${escapeText(h.job)}" aria-label="Select ${escapeText(m.title+' '+m.subtitle)}" ${pending(h)?'disabled':''}>${media(m)}</div><div>${new Date(h.at).toLocaleString()}<small>${h.machine?escapeText(h.machine)+' · ':''}${size(m.size)} ${h.out&&!h.healthReview?'→ '+size(h.out)+' · '+Math.abs(Math.round(100*(1-h.out/m.size)))+'% '+(h.out<m.size?'smaller':'larger'):''}</small></div>
  <span class="badge ${h.status==='Completed'?'b0':'b2'}">${h.status}</span>
  ${tool('details','Job details','log',i,'plain')}${playbackWarning(h,'history',i)}<p>${escapeText(h.detail)}</p></div>`
  }).join('')}</section>`
@@ -1647,7 +1647,9 @@ async function configureWorker(action,id,extra={}){
   if(data.token){
    modal('Connect '+escapeText(extra.name),`<p>Save this token in <code>data/worker.token</code> on the worker. It is shown only once.</p>
     <label>Worker token<input readonly id="workerToken" value="${escapeText(data.token)}"></label>
-    <p>Use <code>compose.worker.yaml</code> and set <code>JT_COORDINATOR</code> to <strong>${escapeText(location.origin)}</strong>. Mount the same library through <code>JT_MEDIA_PATH</code>. Use an address reachable from the worker.</p>
+    <p>Use <code>compose.worker.yaml</code> and set <code>JT_COORDINATOR</code> to ${/^(127\.|localhost$|\[::1\]$)/i.test(location.hostname)?
+     'the coordinator’s private LAN URL. This browser uses a local address. A remote worker needs its own route to the coordinator.':
+     '<strong>'+escapeText(location.origin)+'</strong> if the worker can reach it.'} Mount the same library root through <code>JT_MEDIA_PATH</code>.</p>
     <p>Keep the token private. Pair only on a trusted network.</p>
     <div class="buttons">${button('close','Done','','primary')}</div>`)
    const tokenField=$('#workerToken')
@@ -1797,14 +1799,15 @@ function settings(){
  ${workerPanel()}
  ${managerSettings()}
  ${artworkSettings()}
- <section class="card block"><h2>Project storage</h2><p><a href="#queue">Configure the destination in Queue</a><br>Job logs and cache · .lab/</p></section>`
+ <section class="card block"><h2>Project storage</h2><p><a href="#queue">Configure the destination in Queue</a><br>Job logs and cache · /app/data/.lab/</p></section>`
 }
 function render(){
  popup.hidden=true
  sidebar()
  header()
  const views={Dashboard:()=>stats()+playbackSummary()+active()+storagePanel()+(!state.active&&!state.queue.length&&groups().list.length?`<section class="card tablecard" id="results">${libraryRows()}</section>`:queue()),Library:library,Queue:()=>queueNodes()+active()+destinationPanel()+queue(true),Profiles:profiles,History:historyPage,Logs:logsPage,Settings:settings}
- $('#page').innerHTML=views[page()]()
+ if(views[page()])$('#page').innerHTML=views[page()]()
+ else studioView(page())
  refreshArtUsage()
  if(!scanInfo.running&&$('#scanDetails')&&dialog.open)dialog.close()
  refreshScan()

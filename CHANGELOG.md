@@ -2,11 +2,29 @@
 
 ## Unreleased
 
+Target version **1.1.0** · Worker protocol 1
+
 ### Added
+
+- Quality Lab compares two to four profiles on the same SDR scenes with VMAF, synchronized playback and blind comparisons.
+- Library Health runs read-only checks on idle nodes. Review flagged clips by timestamp and manually search for a replacement for MKV files.
+- Analytics tracks size reductions across time, titles, media types, workers and encoders. Estimates account for known archived originals and safety copies.
+- Automation adds an optional daily schedule, a preview of matching files, library checks and queue rules. It starts disabled. Automatic starts require separate copies and an empty queue.
 
 - GitHub Actions runs the Python and JavaScript tests and validates Compose configurations before publishing an image.
 - Successful pushes to `dev` publish the development image. Successful pushes to `main` update `latest`. Release tags keep their own versioned images.
 - The Docker quick start includes a prebuilt image and instructions for choosing a release.
+
+### Changed
+
+- Docker Compose is the supported installation for coordinators and workers. Removed the desktop launcher. The optional Docker worker sleep lock is unchanged.
+- The image bundles a dedicated VMAF scorer. Container publishing tests a real six-second comparison.
+- Set `JT_PORT` for the published port and `JT_TRUSTED_ORIGINS` for explicit private dashboard URLs. Worker setup flags local-only browser addresses.
+
+### Fixed
+
+- Rescans retain matching files across changes to filesystem identifiers. Ambiguous matches go to **Excluded** for review. Replacement consent never carries over a changed file stamp.
+- Scans and automation skip the configured output and archive directories. Workers check sample content and report mount mismatches before encoding.
 
 ## v1.0 — 2026-12-18
 
@@ -20,7 +38,7 @@ First public release for Linux and Docker Compose. The coordinator and workers r
 
 ### Install and upgrade
 
-Follow the [Linux](README.md#linux-quick-start) or [Docker Compose](README.md#docker-compose-on-linux) instructions. The default setup keeps originals and writes separate copies. Optional online artwork and media integrations require configuration.
+Follow the [Docker Compose](README.md#docker-compose-on-linux) instructions. The default setup keeps originals and writes separate copies. Optional online artwork and media integrations require configuration.
 
 Before upgrading an earlier build, let the queue finish and back up the entire data directory. Keep the previous build and its matching data together for [rollback](docs/guide.md#upgrades-and-rollback). An installation without a login will prompt for the [one-time setup code](docs/guide.md#first-sign-in-and-setup).
 

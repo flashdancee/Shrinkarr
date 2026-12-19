@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import delivery
 import encoders
 from scratch import Scratch
 from pool import VERSION,SOFTWARE,REVISION,CHUNK,require
@@ -91,7 +92,7 @@ class Agent:
     def poll(self,**fields):
         protected=[fields['job']] if fields.get('job') else []
         body=dict(session=self.session,version=VERSION,software=SOFTWARE,revision=REVISION,
-                  metrics=metrics(),codecs=self.codecs,
+                  metrics=metrics(),codecs=self.codecs,studio=True,
                   storage=self.storage.inspect(protected),cleaned=self.cleaned,**fields)
         return self.send(json.dumps(body).encode(),{'Content-Type':'application/json'})
 
@@ -120,7 +121,11 @@ class Agent:
                     and '..' not in rel.parts and rel.suffix.lower() in w.EXT,'Invalid relative media path')
             src=root/rel
             stamp=w.stamp(src,root)
-            require(stamp[2:4]==[msg['size'],msg['mtime']],'Source differs from the coordinator. Check the media mount.')
+            require(stamp[2]==msg['size'],'Source size differs. Check that both mounts share the same root.')
+            require(stamp[3]==msg['mtime'],'Source timestamp differs. Check SMB/NFS timestamp precision on both mounts.')
+            if 'fingerprint' in msg:
+                require(delivery.media_fingerprint(src,stamp[2])==msg['fingerprint'],
+                        'Source contents differ. Check the relative file path and media mounts.')
             p=msg['profile']
             c=w.initial()
             c['profiles'].append(dict(p,base=msg['index'],name='Assigned job'))
@@ -131,11 +136,18 @@ class Agent:
             require(type(shared) is bool)
             seconds,v=w.probe(src)
             estimate=(p['max']+max(768,p['audio']))*seconds*125
-            require(shutil.disk_usage(d).free>max(500_000_000,estimate*1.5 if msg['tune'] or shared else stamp[2]),'Worker scratch space is low')
+            needed=estimate*1.5 if msg['tune'] or shared else stamp[2]
+            # A read-only decode or six-second sample does not need a full output file.
+            if msg.get('task'):needed=0
+            require(shutil.disk_usage(d).free>max(500_000_000,needed),'Worker scratch space is low')
             args=w.engine_args(src,p,msg['index'],v.get('color_transfer') in ('smpte2084','arib-std-b67'),
                                msg['minimum'],seconds,msg['tune'],False,40,msg['scope'],self.hardware,shared)
             env=dict(os.environ,TMPDIR=str(d),HOME=str(d),XDG_CACHE_HOME=str(d),XDG_CONFIG_HOME=str(d),LC_ALL='C')
-            proc=subprocess.Popen(['/usr/bin/bash',str(w.ROOT/'engine.sh'),*map(str,args)],cwd=d,env=env,
+            cmd=['/usr/bin/bash',str(w.ROOT/'engine.sh'),*map(str,args)]
+            if msg.get('task'):
+                from studio import task_command
+                cmd=task_command(msg,src,args,seconds)
+            proc=subprocess.Popen(cmd,cwd=d,env=env,
                 stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
                 errors='replace',start_new_session=True)
             lines=queue.Queue(maxsize=1024)

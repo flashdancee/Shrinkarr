@@ -29,6 +29,8 @@ const paths={
  edit:'M4 16 17 3l4 4L8 20l-5 1z M14 6l4 4', trash:'M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7m4-7v7',
  panel:'M3 4h18v16H3z M9 4v16', restore:'M4 5v6h6 M4 11a8 8 0 1 1 1 6',
 }
+Object.assign(paths,{'quality lab':paths.flask,'library health':paths.pulse,
+ analytics:'M3 3v18h18 M7 16l4-5 4 2 6-8 M16 5h5v5',automation:paths.clock})
 function icon(name,size=18){
  const width=['grip','more'].includes(name)?3.7:1.8
  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="${['pause','stop','play'].includes(name)?'currentColor':'none'}" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`

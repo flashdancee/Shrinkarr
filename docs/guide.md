@@ -1,6 +1,6 @@
 # Shrinkarr user guide
 
-[Quick start](../README.md#linux-quick-start) · [Storage](#media-and-storage) · [Encoding](#encoding) · [Previews](#library-and-previews) · [Logs](#troubleshooting) · [Artwork](#optional-artwork) · [Docker](#docker-hosts-and-mounts)
+[Quick start](../README.md#docker-compose-on-linux) · [Storage](#media-and-storage) · [Encoding](#encoding) · [Previews](#library-and-previews) · [Logs](#troubleshooting) · [Artwork](#optional-artwork) · [Docker](#docker-hosts-and-mounts)
 
 ## First sign-in and setup
 
@@ -8,8 +8,9 @@ The coordinator requires a single administrator password. On a new install
 or the first upgrade from a version without login, open the dashboard and
 enter the one-time setup code from the coordinator. Use a private terminal.
 
-- With Docker Compose, run `docker compose exec transcodes cat /app/data/.lab/setup-code` in the Compose directory.
-- On native Linux, run `cat .lab/setup-code` in the installation directory.
+Run `docker compose exec transcodes cat /app/data/.lab/setup-code` from the
+Compose directory with the same Compose files used for startup. You can
+also read `data/.lab/setup-code` directly on the coordinator host.
 
 The code changes when an unconfigured coordinator restarts. Creating the
 account removes the code from the server. Choose a unique password of at
@@ -25,7 +26,7 @@ and queued assignments unchanged. **Skip setup** dismisses the wizard.
 Reopen it from **Settings → Administration → Setup wizard**.
 
 If you lose the password, stop the coordinator when idle. From a private
-host terminal, move `data/.lab/admin.json` (native Linux, `.lab/admin.json`)
+host terminal, move `data/.lab/admin.json`
 to a protected backup outside the data directory. Restart the service
 and use the newly generated code. Protect host access and backups.
 
@@ -56,10 +57,6 @@ This needs no Git checkout or internet access. Shrinkarr does not poll
 release services. Check published versions separately and follow the
 [upgrade steps](#upgrades-and-rollback) when the cluster is idle.
 
-## Desktop launch
-
-Open [Dashboard](http://127.0.0.1:8765/#dashboard) on the same machine. For a transient systemd user session, run `./launch.sh` instead. It uses curl and xdg-open. Use `./launch.sh --no-open` for a terminal-only launch. No boot service is installed. Stop a session with `systemctl --user stop jellyfin-transcodes-lab` after stopping any active job in the UI.
-
 ## Media and storage
 
 - Open **Library → Browse & scan**. Browse the server's directories or paste an absolute path and press Enter. Choose **Scan this folder** to include its subfolders. Use **Browse** to revisit the last ten successful scans or jump to the filesystem root. Filter the list to find a show or season.
@@ -67,14 +64,14 @@ Open [Dashboard](http://127.0.0.1:8765/#dashboard) on the same machine. For a tr
 - Both refresh modes retire cached images for successfully scanned titles when the scan completes. Images load again as titles come into view, using the sources selected in Settings. Episodes of a series share an image, even when scanning a single season. Cancelling keeps the previous index and skips the artwork refresh. Scans never rename, move or modify source media.
 - Choose **Media type** before scanning. **Automatic** recognizes videos directly inside folders such as `Season 1`, `Season 01`, `S01` and `Specials` as TV and uses the parent folder as the show name. It also recognizes filenames containing `S01E02`, `3x08`, `Episode 13` or `Ep.37` outside those folders. Other videos count as movies. **TV Shows** treats every video as an episode. **Movies** lists each video separately, even in season folders. The app remembers the choice after a successful scan. Subfolders inherit it unless they have their own saved choice. Rescan with **Automatic** to apply detection to an existing library. Unchanged files reuse cached stream metadata. Waiting jobs keep their encoding settings.
 - The picker uses the Linux account running the app. It lists directories only. Keep the app private and grant that account read access only to the media it needs. Scans skip symbolic links, hidden directories, system paths, the app tree (except `test-media/`) and the handbrake tools folder. The filesystem root is browse-only. Use a read-only media mount for separate copies. Replacing a file requires write access to its parent folder.
-- Set `JT_MEDIA_ROOT` or put an absolute path in `.lab/media-root` to set a starting shortcut. It does not restrict browsing. The built-in `test-media/` folder is checked at startup. Other folders are scanned on demand.
+- Use `JT_MEDIA_TARGET` in Compose to set the container library path and starting shortcut. The default is `/media`. Only the bundled `test-media/` folder is checked on startup.
 - While counting files, the scan banner shows titles from filenames and artwork when available. The moving highlight indicates activity. Once the count is known, the bar shows the percentage checked, with speed and estimated time remaining. The estimate can change when a scan switches between cached files and new videos. **Pause** takes effect after the current operation. **Resume** continues the scan. **Scan details** shows the full folder path and ready count.
 - **LIVE** marks the media category being scanned. The underline marks the filter you are browsing. **Candidates** counts all matching files across pages, including each matching episode in a collapsed series.
 - You can search and filter previously indexed results while a scan runs. Use **Movies** or **Shows** to narrow the list. Choose a source resolution beside search. Select the bitrate button (or **Filters** when the minimum is zero) to change bitrate and codec. Estimated savings cover the matching files when all have size estimates.
 - Scans without readable videos leave the previous index intact. New files are eligible immediately. Empty files and files that change during probing count as unreadable. Rescan after transfers finish. Use **Previously scanned folders** to filter indexed results without starting a scan. **All scanned folders** shows the combined library. The **Browse** menu in **Browse & scan** also includes configured shortcuts that have never been scanned. Overlapping scans reuse existing entries. Queued files in other folders are unaffected.
-- Verified copies default to `output/`. The app checks source identity, duration, output dimensions, codec, bit depth, selected audio count and English subtitle count. Required free space is estimated. Plan for both original and encoded copies to exist.
-- `.lab/` holds private settings, queue state, RF measurements, artwork, job scratch and logs. Keep this directory private. History holds 100 outcomes.
-- Desktop sleep prevention uses systemd-inhibit while a job runs. Check the job log if sleep prevention is unavailable. Stop deletes partial files. On relaunch interrupted jobs are recorded and partial files cleaned up. Restart the queue to encode again from the beginning.
+- Verified copies default to `data/output/` on the host. The app checks source identity, duration, output dimensions, codec, bit depth, selected audio count and English subtitle count. Required free space is estimated. Plan for both original and encoded copies to exist.
+- `data/.lab/` holds private settings, queue state, RF measurements, artwork, job scratch and logs. Keep this directory private. History holds 100 outcomes.
+- Linux Docker workers can use [optional sleep protection](#desktop-docker-worker-sleep-protection). Stop deletes partial files. On relaunch interrupted jobs are recorded and partial files cleaned up. Restart the queue to encode again from the beginning.
 
 In **Queue → Waiting**, **Clear queue** asks you to confirm the number of waiting files across all pages. Active jobs continue. Clearing the list keeps media files, title settings and history intact.
 
@@ -82,7 +79,7 @@ In **Queue → Waiting**, **Clear queue** asks you to confirm the number of wait
 
 Open **Queue** while the encoder and scanner are idle. Choose a mode under **After encoding**. Use **Browse**, or enter an existing writable directory on the server, then click **Save destination**. The mode and folders persist. Inside the picker, **Browse** lists the media mount, filesystem root, default destination and recent folders. The default folder also shows these locations when empty.
 
-- **Save a separate copy** is the default. The worker writes a uniquely named MKV to the output folder and leaves the source in place. Keep this folder outside scanned libraries to avoid indexing those copies.
+- **Save a separate copy** is the default. The worker writes a uniquely named MKV to the output folder and leaves the source in place. Use dedicated output and archive directories. Scans and automatic queue rules skip both configured trees. Keep old copies outside your scan roots when changing destinations.
 - **Archive & replace original** requires confirmation when starting the queue or approving a preview. Confirmation covers the current run. Newly added files require another confirmation before replacement. Previews never change source files.
 
 Replacement requires a smaller, verified encode. The worker stages the MKV alongside the source, copies the original into the archive and checks the copy with SHA-256 before publishing the replacement. The archive preserves the folder structure below the configured media root (`JT_MEDIA_ROOT`, or `JT_MEDIA_TARGET` in Compose). For example, `kids-movies/Film/Film.mkv` keeps that path inside the archive even if you scan just `Film`. Outside that root the archive includes the folder selected for scanning. The built-in test library keeps paths relative to `test-media/`. If the archive name exists, the worker adds a job ID. The current archive folder is excluded from scans. History records both paths. **Archived files remain until you manually delete them.**
@@ -153,7 +150,7 @@ Shrinkarr keeps one image per movie or series. It does not read artwork files or
 
 The **Artwork cache** meter shows image count and space used on the coordinator. Set a limit from 1 to 1,000 MB (1 GB). The default is 100 MB. Saving a smaller limit immediately removes the oldest cached images until the cache fits. **Clear cache** removes cached images and keeps the connections and preferences.
 
-Credentials saved in Settings are stored in plaintext in the owner-only file `.lab/jellyfin.json`. Keep this file and any Compose `.env` file private. Saving or disconnecting a provider clears cached images. Disconnecting deletes only that provider’s saved credential.
+Credentials saved in Settings are stored in plaintext in the owner-only file `data/.lab/jellyfin.json`. Keep this file and any Compose `.env` file private. Saving or disconnecting a provider clears cached images. Disconnecting deletes only that provider’s saved credential.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 
@@ -163,7 +160,7 @@ The [Compose quick start](../README.md#docker-compose-on-linux) uses the public 
 
 | Tag | What it runs |
 | --- | --- |
-| `v1.0` | A specific release. Use this to control when you upgrade. |
+| `vX.Y.Z` | A specific published release. Verify the tag exists before pinning it. |
 | `latest` | The most recent successful build from `main`. |
 | `dev` | The most recent successful build from `dev`. Use separate test data. |
 | `sha-<full commit ID>` | A particular published build for testing or rollback. |
@@ -182,7 +179,7 @@ The registry overlay enables `restart: unless-stopped`. See [upgrades and rollba
 ## Upgrades and rollback
 
 1. Wait for all jobs, scans, imports and checks to finish. Record the current build, image tag, Compose files and mounts.
-2. Stop the service. Back up the private data directory, including hidden files, and keep a separate backup of your media. Native installations store settings under `.lab/`. Protect these backups like passwords.
+2. Stop the service. Back up the private data directory, including hidden files, and keep a separate backup of your media. Protect these backups like passwords.
 3. Start the new version with the same data and mounts. Confirm the destination, history and worker status before starting a queue. Test a separate copy first.
 4. To roll back, stop the service, keep the new state separately and restore the matching previous build and state. Check for files already published before resuming. Rolling back application state does not undo media changes.
 
@@ -192,9 +189,44 @@ The base Compose configuration binds to loopback. For an isolated private networ
 
 **Dashboard login is required.** The built-in server uses HTTP without TLS. Use a private tunnel or an isolated trusted network. Restrict TCP 8765 to the intended subnet before Docker port forwarding, avoid public proxies and keep the guest isolated. The LAN overlay publishes on all IPv4 interfaces unless a listen address is specified.
 
+### Private proxies and custom ports
+
+The internal HTTP port stays at 8765. Set `JT_PORT=9090` in the coordinator
+Compose environment to publish on 9090. Use that port in browser URLs,
+worker settings, tunnels and firewall rules. Keep the default loopback
+binding for a proxy running on the same host.
+
+For a private DNS name or TLS proxy, add the precise browser origins to
+the coordinator's `.env`, then recreate the container while idle.
+
+```dotenv
+JT_PORT=9090
+JT_TRUSTED_ORIGINS=https://video.home.arpa,http://encoder.home.arpa:9090
+```
+
+Only list URLs you use. Do not include paths, wildcards or trailing slashes.
+Use one scheme per host and port. The proxy must preserve the external
+Host header (including any nonstandard port) and browser Origin. Serve
+Shrinkarr at the root path. HTTPS origins receive Secure session cookies.
+For example, a private Caddy instance on the same host can use
+
+```caddyfile
+video.home.arpa {
+    tls internal
+    reverse_proxy 127.0.0.1:9090
+}
+```
+
+Clients must trust the proxy certificate. Use the LAN overlay for direct
+LAN access or a separate proxy host. Allow the proxy's actual private
+address in the subnet or client exception and restrict end-user access
+at the proxy. The origin list does not grant access through the LAN peer
+filter. Keep this service private. A remote worker needs a reachable
+coordinator URL, even if you open the dashboard through a local tunnel.
+
 ## Docker hosts and mounts
 
-The sidebar shows the encoder hostname on a native installation. Compose defaults to `shrinkarr`. Set `JT_MACHINE_NAME` in the Compose `.env` file to name the machine, then run `docker compose up -d` while the queue and scanner are idle. This label only changes the display.
+Compose defaults to `shrinkarr`. Set `JT_MACHINE_NAME` in the Compose `.env` file to name the machine, then run `docker compose up -d` while the queue and scanner are idle. This label only changes the display.
 
 Follow the [Compose quick start](../README.md#docker-compose-on-linux) to set the host paths and user IDs. For a GPU, use the matching overlay below when starting the container.
 
@@ -207,6 +239,34 @@ ssh -N -L 8765:127.0.0.1:8765 user@docker-host
 Use **Browse & scan** with the path inside the container. The default is `/media`. For example, set `JT_MEDIA_TARGET=/library/television` before running Compose to mount the host library at `/library/television` and use it as the starting shortcut. You can add other read-only bind mounts to the service and browse to them using the same picker. Default storage under `./data/` includes `output/`, `archive/`, `test-media/` and `.lab/`. The default container uses UID/GID 1000. Choose IDs that can read the media and write the data directory. Keep input, scratch and output paths separate. Host power management remains the host's responsibility.
 
 The Compose media mount defaults to read-only. To use replacement, set `JT_MEDIA_READ_ONLY=false` in the Compose environment and recreate the container. Grant the container user write access to the source directories. Select **Archive & replace original** separately in Queue. The default archive path is `/app/data/archive`. To use another disk, bind its directory read-write at a dedicated path such as `/archive` and choose that path in Queue. No write access is needed by the Jellyfin server itself.
+
+### NAS mounts
+
+Mount SMB or NFS on each Linux Docker host first. Keep NAS credentials on
+the host. Verify the mount, file visibility and UID/GID permissions before
+starting Compose. For example, these host paths can point to the same share.
+
+| Host | Example `JT_MEDIA_PATH` | Path inside container |
+| --- | --- | --- |
+| Coordinator | `/mnt/nfs/Media Library` | `/media` |
+| Worker | `/srv/smb/Media Library` | `/media` |
+
+If the coordinator sees `Shows/Example/Season 1/Pilot.mkv` under its root,
+the worker must see the same relative path, contents, byte count and
+modification time under its root. Match timestamp precision on both mounts.
+Keep `data/` private and local to each host. Start Docker after the share
+is mounted. A disconnected share can leave an empty mount point behind.
+
+The first rescan after upgrading reads up to 48 KiB per file to establish a
+content fingerprint. Subsequent quick scans reuse it for unchanged files.
+When filesystem identifiers change, Shrinkarr checks the path, byte count,
+modification timestamp and samples from the beginning, middle and end.
+A match preserves queue order, exclusions and profile choices. Samples
+can miss changes elsewhere. Full file stamps still guard each encode
+and publication. Review **Library → Excluded → Check source** if a same-size,
+same-time file could not be matched. Clear filters if necessary and use
+**Include again** after checking the file. Files with a new size or time
+are treated as new media.
 
 ### Intel or AMD
 
@@ -225,7 +285,7 @@ The Docker host needs the NVIDIA driver and NVIDIA Container Toolkit. Use a rece
 docker compose -f compose.yaml -f compose.nvidia.yaml up -d --build
 ```
 
-For any overlay, confirm the desired encoder passes **Detect hardware**. Use the same Compose file arguments for `down`. If switching between desktop and container, keep their state directories separate.
+For any overlay, confirm the desired encoder passes **Detect hardware**. Use the same Compose file arguments for `down`.
 
 ## Tests
 
@@ -259,14 +319,14 @@ Use one dashboard as the coordinator. It owns the queue, job records, output fol
 ```dotenv
 COMPOSE_FILE=compose.worker.yaml:compose.dri.yaml
 JT_IMAGE=ghcr.io/flashdancee/shrinkarr
-JT_TAG=v1.0
+JT_TAG=latest
 JT_COORDINATOR=http://10.42.0.10:8765
 JT_MEDIA_PATH=/path/to/library
 JT_DRI_DEVICE=/dev/dri/renderD128
 JT_RENDER_GID=992
 ```
 
-5. Run `docker compose up -d`. Confirm the worker appears as **Ready** and check its encoders. A worker needs no published port. For a native Linux worker, use a separate checkout with the same dependencies and set `JT_MEDIA_ROOT`, `JT_COORDINATOR` and `JT_TOKEN_FILE` before running `python3 -E -s agent.py`. Use a dedicated working directory. Native workers try to acquire a sleep lock for each assignment.
+5. Run `docker compose up -d`. Confirm the worker appears as **Ready** and check its encoders. A worker needs no published port.
 
 ### Desktop Docker worker sleep protection
 
@@ -308,3 +368,63 @@ If a worker loses its connection or its assignment times out, the coordinator di
 ### Resource meters
 
 On dedicated Proxmox LXCs add `compose.lxc.yaml` to the Compose file list on both roles. It mounts guest CPU and memory counters read-only. RAM uses the guest limit and excludes the filesystem cache. CPU use is normalized to the available CPU count. Other Docker installations use cgroup v2 counters where available. Docker x265 uses an explicit thread pool based on the container's CPU allowance. Encoders sharing a physical GPU compete for the same device.
+
+## Library tools
+
+### Quality Lab
+
+Choose an SDR video at least six seconds long and two to four profiles.
+Leave the time blank for up to three six-second scenes or enter the start
+time in seconds. The queue must be idle. Compatible updated workers can
+encode different profiles. An older worker can still process ordinary jobs.
+
+The Docker image includes a dedicated [FFmpeg build with libvmaf](https://github.com/mwader/static-ffmpeg) for scoring. Encoding and playback use the system FFmpeg inside the container. The coordinator scores samples locally.
+
+Scores compare the actual video encodes against the source at up to 1080p.
+The test uses each profile's starting quality and skips audio and bitrate
+tuning. A higher score means closer agreement with the reference model.
+Compare the bitrate and the per-second scores and look at the scenes too.
+Use the split slider, side-by-side view or blind comparison to review the
+720p browser previews. The coordinator keeps the last 20 sets of metrics.
+Preview clips expire on discard, the next test, restart or after an hour.
+
+### Library Health
+
+Run **Check new & changed** to skip files already checked, or **Full check**
+to repeat every check. Refresh the Library index first if the files changed.
+Each node reads an entire video and its audio streams. Normal jobs interrupt
+checks and the unfinished files restart once the queue is idle. A failed or
+timed-out check needs another attempt. Checks can flag decoder errors, missing
+audio, large video timestamp jumps or an unexpectedly short video stream.
+Some glitches leave no decoder warnings. Click a timestamp to review playback.
+
+**Find replacement** on flagged MKV files opens the existing Sonarr or
+Radarr selection process. Confirming a download saves a safety copy and sends
+a request to the configured manager. Review the import in History.
+Health scans by themselves never change a media file.
+
+### Analytics
+
+The lifetime summary counts completed jobs. Breakdowns and net storage
+estimates start with the retained history at upgrade and include subsequent
+jobs even after clearing History. In separate-copy mode the original is
+assumed to remain on disk. In replacement mode known archive and safety
+copy sizes are subtracted from the size reduction. This estimates logical
+file sizes and cannot measure physical free space, hard links or deduplication.
+
+### Automation
+
+All scheduled actions start off. Pick one scanned folder, set the daily
+window in coordinator time and choose the actions. The health option covers
+the entire indexed library. **Preview matches** uses the current index.
+It does not run scans, queue files or start encodes. Profile overrides on
+individual titles and series take priority over the schedule.
+
+Once enabled, the rule can run immediately inside its window. A window may
+span midnight. Incomplete scheduled scans skip queueing. Automatic start
+requires separate-copy mode, automatic queueing and an empty queue.
+Manual jobs already in the queue stay stopped. Turning the schedule off or
+leaving the window lets in-flight copies finish and leaves waiting jobs queued.
+Archive-and-replace approvals and media manager downloads remain manual.
+Schedules, reports and analytics stay local to the coordinator data directory.
+They are outside the portable settings backup.

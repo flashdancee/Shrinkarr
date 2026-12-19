@@ -10,11 +10,12 @@ import shutil
 import threading
 import time
 
+import delivery
 import encoders
 import scratch
 
 VERSION=1  # Wire protocol. Compatible releases can run together.
-SOFTWARE='1.0.0'
+SOFTWARE='1.1.0'
 REVISION=os.getenv('JT_REVISION','')
 if not re.fullmatch('[0-9a-f]{40}',REVISION):
     REVISION=''
@@ -49,7 +50,8 @@ class Pool:
         self.clean_requests={}
 
     def protected(self):
-        return [a['job'] for a in [*self.lab.jobs(),self.lab.preview] if a]
+        diagnostics=self.lab.studio.active.values() if hasattr(self.lab,'studio') else ()
+        return [a['job'] for a in [*self.lab.jobs(),self.lab.preview,*diagnostics] if a]
 
     def maintenance(self):
         while True:
@@ -178,7 +180,7 @@ class Pool:
             recovered=not self.online(wid) or r['codecs']!=codecs
             if not r or now-r['seen']>=OFFLINE:
                 self.lab.events.emit('Info','Workers',self.workers[wid]['name']+' connected · '+', '.join(codecs))
-            self.live[wid]=dict(seen=now,address=address,session=session,codecs=codecs,
+            self.live[wid]=dict(seen=now,address=address,session=session,codecs=codecs,studio=msg.get('studio') is True,
                 software=label('software',r'[0-9]{1,5}(?:\.[0-9]{1,5}){2}'),
                 revision=label('revision',r'[0-9a-f]{40}'),
                 storage=scratch.remote_stats(msg.get('storage')),
@@ -206,6 +208,10 @@ class Pool:
             if t['done'] or a['cancelled']:
                 return dict(action='stop')
             if not job:
+                if t['spec'].get('task') and msg.get('studio') is not True:
+                    t.update(done=True,rc=1)
+                    self.changed.notify_all()
+                    return dict(action='idle')
                 if t['session'] or a['profile']['encoder'] not in codecs:
                     return dict(action='idle')
                 t['session']=session
@@ -219,7 +225,7 @@ class Pool:
                 line=line[:4096]
                 if not line.startswith('Encoding:'):
                     t['write'](line)
-                self.lab.report(line,a)
+                if not t['spec'].get('task'): self.lab.report(line,a)
             if type(msg.get('bytes')) is int and msg['bytes']>=0:
                 a['bytes']=msg['bytes']
             if 'exit' in msg:
@@ -255,11 +261,18 @@ class Pool:
 
     def run(self,a,src,tmp,spec,write):
         wid=a['worker']
-        spec.update(path=str(src.relative_to(self.root)),size=src.stat().st_size,mtime=src.stat().st_mtime_ns)
+        info=src.stat()
+        spec.update(path=str(src.relative_to(self.root)),size=info.st_size,mtime=info.st_mtime_ns,
+                    fingerprint=delivery.media_fingerprint(src,info.st_size))
         with tmp.open('xb') as f, self.changed:
+            while wid in self.tickets:
+                self.changed.wait(.2)
+            if a['cancelled']:return 1
             a['stage']='Waiting for worker'
             t=self.tickets[wid]=dict(active=a,spec=spec,seen=time.monotonic(),session=None,done=False,
                 write=write,file=f,offset=0,limit=max(spec['size']*2,512*1024**2),digest=hashlib.sha256())
+            if spec.get('task')=='health': t['limit']=32768
+            elif spec.get('task')=='sample': t['limit']=128*1024**2
             try:
                 while not t['done'] and not a['cancelled']:
                     if time.monotonic()-t['seen']>STALE:
@@ -272,3 +285,4 @@ class Pool:
                 return t.get('rc',1)
             finally:
                 del self.tickets[wid]
+                self.changed.notify_all()

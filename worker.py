@@ -317,11 +317,12 @@ def media_entry(path,signature,root,media_type='auto'):
     prefix='' if local else str(root)+'/'
     relative=str(path.relative_to(root))
     seconds,v=probe(path)
+    fingerprint=delivery.media_fingerprint(path,signature[2])
     check(signature==stamp(path,root),'File changed while scanning')
     digest=hashlib.sha256((prefix+relative+str(signature)).encode()).hexdigest()
     num,den=v.get('avg_frame_rate','0/1').split('/')
     fps=float(num)/max(1,float(den))
-    return dict(meta=2,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
+    return dict(meta=2,fingerprint=fingerprint,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
         **classify(path,root,media_type),
         size=signature[2]/1e9,kbps=round(signature[2]*8/seconds/1000),min=seconds/60,
         height=int(v['height']),width=int(v['width']),hdr=v.get('color_transfer') in ('smpte2084','arib-std-b67'),
@@ -524,6 +525,8 @@ class Lab:
                 m['root']=str(DEFAULT_FOLDER or '/')
                 if not DEFAULT_FOLDER: m['available']=False
         self.history=data.get('history',[])[:HISTORY_LIMIT]
+        from studio import Studio
+        self.studio=Studio(self,data.get('ledger'))
         self.overall=data.get('overall')
         if self.overall is None:
             # Older versions retained individual jobs only. Seed once before recovery.
@@ -608,6 +611,7 @@ class Lab:
         if entry['status']=='Completed':
             source=self.items[str(entry['id'])]['size']
             add_completed(self.overall,entry,source)
+            if hasattr(self,'studio'): self.studio.record(entry)
             if self.current_run is not None:
                 add_completed(self.current_run,entry,source)
         if self.current_run is None or self.jobs(): return
@@ -621,7 +625,7 @@ class Lab:
         del self.history[HISTORY_LIMIT:]
         temp=LAB/('state-'+self.rev)
         with temp.open('x') as f:
-            json.dump(dict(destination=self.destination,setupDone=self.setup_done,settings=self.settings,items=self.items,recent=self.recent,scanTypes=self.scan_types,history=self.history,overall=self.overall,lastRun=self.last_run,active=self.active,remotes=list(self.remotes.values()),preview=self.preview,seriesTuning=self.series_tuning),f)
+            json.dump(dict(ledger=self.studio.ledger,destination=self.destination,setupDone=self.setup_done,settings=self.settings,items=self.items,recent=self.recent,scanTypes=self.scan_types,history=self.history,overall=self.overall,lastRun=self.last_run,active=self.active,remotes=list(self.remotes.values()),preview=self.preview,seriesTuning=self.series_tuning),f)
             f.flush()
             os.fsync(f.fileno())
         temp.replace(STATE)
@@ -676,6 +680,9 @@ class Lab:
                     status['remaining']=math.ceil((status['total']-status['checked'])/rate)
         return status
 
+    def storage_roots(self):
+        return tuple(Path(self.destination[key]) for key in ('archive','output'))
+
     def collect(self,start,background,types,*,fresh=False):
         root=MEDIA if start.is_relative_to(MEDIA) else start
         known={media_path(m):m for m in list(self.items.values()) if m['available']}
@@ -683,8 +690,9 @@ class Lab:
         errors=0
         def fail(exc):
             raise exc
-        archive=Path(self.destination['archive'])
-        check(not start.is_relative_to(archive),'Choose a media folder outside the archive.')
+        storage=self.storage_roots()
+        check(not any(start.is_relative_to(p) for p in storage),
+              'Choose a media folder outside the archive and output folders.')
         # Keep names grouped by directory. Never walk a network share twice for a total.
         batches=[]
         total=0
@@ -694,7 +702,7 @@ class Lab:
                 self.scan_info['folders']+=1
             base=Path(base)
             if base.resolve(strict=True)!=base: raise ValueError('Folder changed during scan.')
-            dirs[:]=sorted(d for d in dirs if base/d!=archive and allowed_folder(base/d) and not (base/d).is_symlink())
+            dirs[:]=sorted(d for d in dirs if base/d not in storage and allowed_folder(base/d) and not (base/d).is_symlink())
             names=[]
             media_type=folder_type(base,types)
             for name in sorted(files):
@@ -726,10 +734,23 @@ class Lab:
                     unchanged=old and old.get('signature')==sig
                     if not fresh and unchanged and old.get('meta')==2:
                         m={**old,**classify(path,media_root(old),media_type)}
+                        # Seed pre-1.1 entries once, only while the original stamp still matches.
+                        if not m.get('fingerprint'):
+                            m['fingerprint']=delivery.media_fingerprint(path,sig[2])
+                            check(sig==stamp(path,root),'File changed during scan.')
                     else:
-                        # Keep an unchanged file's original root on overlapping scans.
-                        base_root=media_root(old) if unchanged else root
-                        m=media_entry(path,sig,base_root,media_type)
+                        m=media_entry(path,sig,media_root(old) if old else root,media_type)
+                        if old and old['signature'][2:4]==sig[2:4]:
+                            # File handles and ctime can change across NAS remounts. Retain
+                            # logical selections only. Always use the new full stamp for I/O.
+                            if old.get('fingerprint')==m['fingerprint'] or (unchanged and not old.get('fingerprint')):
+                                m['id']=old['id']
+                                if old.get('reviewSource'):m['reviewSource']=True
+                            else:
+                                # Ambiguous replacement (including a legacy entry without a
+                                # baseline). Never silently inherit the old queue or approval.
+                                m['id']=int(hashlib.sha256((str(m['id'])+m['fingerprint']).encode()).hexdigest()[:12],16)
+                                m['reviewSource']=True
                     ready[str(m['id'])]={**m,'available':True}
                 except (ValueError,OSError,IndexError,KeyError,subprocess.SubprocessError,TypeError):
                     errors+=1
@@ -743,6 +764,17 @@ class Lab:
     def commit_scan(self,ready,start):
         # A folder reclassification should not change a waiting job's encode plan.
         c=self.settings
+        held=set()
+        for key,m in ready.items():
+            prior=self.items.get(key)
+            if prior and prior.get('signature')!=m['signature']:
+                self.confirmed_replacements.discard(m['id'])
+                if self.preview and self.preview['id']==m['id']:self.discard()
+            if m.get('reviewSource') and not (prior and prior.get('reviewSource')):
+                held.add(m['id'])
+        if held:
+            c['keep'].extend(sorted(held.difference(c['keep'])))
+            self.events.emit('Warning','Library',f'{len(held)} files could not be matched after a source change. Review them in Library → Excluded.')
         for i in c['queue']:
             key=str(i)
             if key not in ready: continue
@@ -756,8 +788,10 @@ class Lab:
         self.items.update(ready)
         self.by_scope={m['scope']:m for m in self.items.values() if m['available']}
         self.catalog_rev=secrets.token_hex(8)
-        self.settings['queue']=[i for i in self.settings['queue'] if self.items[str(i)]['available']]
+        c['queue']=[i for i in c['queue'] if i not in held and self.items[str(i)]['available']]
+        self.confirmed_replacements.intersection_update(c['queue'])
         self.save()
+        return len(held)
 
     def scan_folder(self,start,types):
         status=self.scan_info
@@ -786,7 +820,7 @@ class Lab:
                 if start==MEDIA:
                     self.errors=errors
                     self.scanned=int(time.time()*1000)
-                self.commit_scan(ready,start)
+                status['held']=self.commit_scan(ready,start)
                 status['message']='Scan complete'
                 if refresh:
                     try:
@@ -858,7 +892,7 @@ class Lab:
                     overall=self.overall.copy(),lastRun=copy.copy(self.last_run),
                     history=copy.deepcopy(self.history),scanned=self.scanned,errors=self.errors)
                 if catalog!=self.catalog_rev:
-                    result['items']={k:{f:v for f,v in m.items() if f not in ('signature','meta')}
+                    result['items']={k:{f:v for f,v in m.items() if f not in ('signature','meta','fingerprint')}
                                      for k,m in self.items.items()}
             return result
 
@@ -946,9 +980,9 @@ class Lab:
                 other=Path(self.destination['output' if mode=='replace' else 'archive'])
                 check(not path.is_relative_to(other) and not other.is_relative_to(path),
                       'Keep output and archive folders separate.')
-                if mode=='replace':
-                    check(not MEDIA.is_relative_to(path) and not any(m['available'] and media_path(m).is_relative_to(path)
-                          for m in self.items.values()),'Choose a dedicated archive folder outside indexed titles.')
+                check(not MEDIA.is_relative_to(path) and not (DEFAULT_FOLDER and DEFAULT_FOLDER.is_relative_to(path))
+                      and not any(m['available'] and media_path(m).is_relative_to(path) for m in self.items.values()),
+                      f'Choose a dedicated {key} folder outside indexed titles.')
                 self.destination=dict(self.destination,mode=mode,**{key:str(path)})
                 self.save()
             elif action=='checkPlayback':
@@ -1025,6 +1059,9 @@ class Lab:
                             c['choices'].setdefault(str(i),previous)
                 if action=='finishSetup': self.setup_done=True
                 self.confirmed_replacements.intersection_update(c['queue'])
+                for i in set(self.settings['keep']).difference(c['keep']):
+                    if self.items[str(i)].pop('reviewSource',None):
+                        self.catalog_rev=secrets.token_hex(8)
                 self.settings=c
                 self.save()
             elif action=='scanFolder':
@@ -1118,19 +1155,23 @@ class Lab:
         # Resolve both the time and the path from completed job records only.
         with self.lock:
             h=next((x for x in self.history if x['job']==body['job']),None)
-            check(h and h['status']=='Completed')
+            check(h and (h['status']=='Completed' or h.get('healthReview') and h.get('replacement',{}).get('result')))
             report=body['report']
             index=body['index']
             check(report in ('playback','originalCheck') and type(index) is int and 0<=index<32)
             seconds=h[report]['windows'][index]['start']
             check(type(seconds) in (int,float) and seconds>=0)
             m=self.items[str(h['id'])]
-            output,_=h['detail'].rsplit(' · Original archived at ',1)
+            output=h['detail'].rsplit(' · Original archived at ',1)[0]
             check(body['copy'] in ('original','encoded','replacement'))
             original=body['copy']=='original'
             if original:
                 root=Path(self.destination['archive'])
-                path=self.archived_path(h,m,root)
+                if h.get('healthReview'):
+                    first=(h.get('priorReplacements') or [h['replacement']])[0]
+                    path=Path(first['backup'])
+                    check(path==root/('shrinkarr-'+h['job']+'-pre-replacement.mkv'))
+                else:path=self.archived_path(h,m,root)
                 size=m['size']
             elif body['copy']=='replacement':
                 result=h['replacement']['result']
@@ -1141,6 +1182,7 @@ class Lab:
             else:
                 root=media_root(m)
                 path=Path(output)
+                check(not h.get('healthReview') and ' · Original archived at ' in h['detail'])
                 check(path==media_path(m).with_suffix('.mkv'))
                 size=h['out']
         before=stamp(path,root,storage=original)
@@ -1282,6 +1324,7 @@ class Lab:
         if self.active and not self.pool.workers:return
         pending=self.pending_series()
         for i in list(c['queue']):
+            if self.studio.auto_ids and i not in self.studio.auto_ids:continue
             if self.destination['mode']=='replace' and i not in self.confirmed_replacements:continue
             m=self.items[str(i)]
             p=plan(c,m)[1]
@@ -1298,10 +1341,13 @@ class Lab:
             if self.active and len(self.remotes)>=len(self.pool.workers):break
 
     def start(self,preview_id=None,position=40,approved_id=None,queued=None):
+        self.studio.interrupt()
         c=self.settings
         preview=preview_id is not None
         i=preview_id if preview else (approved_id if approved_id is not None else queued if queued is not None else c['queue'][0])
         m=self.items[str(i)]
+        check(not any(media_path(m).is_relative_to(p) for p in self.storage_roots()),
+              'This source is inside an output or archive folder. Check the destination and rescan.')
         check(stamp(media_path(m),media_root(m))==m['signature'],'Source changed. Scan the library again.')
         index,p=plan(c,m)
         key=tuning.series_key(m,p,c['tune'])

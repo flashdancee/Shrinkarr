@@ -238,8 +238,8 @@ class Replacements:
         from worker import media_path,media_root,stamp
         with lab.lock:
             h=next((x for x in lab.history if x['job']==b['job']),None)
-            require(h and h['status']=='Completed' and h.get('playback',{}).get('windows') and
-                    ' · Original archived at ' in h['detail'],'Select a completed replacement with playback warnings.')
+            require(h and h.get('playback',{}).get('windows') and (h.get('healthReview') or
+                    h['status']=='Completed' and ' · Original archived at ' in h['detail']),'Select a completed replacement with playback warnings.')
             previous=h.get('replacement')
             if b['action']=='verify':
                 require(previous and not previous.get('result') and previous['status']!='Verifying','No pending replacement to check.')
@@ -256,13 +256,18 @@ class Replacements:
             config=self.config[name]
             path=media_path(m).with_suffix('.mkv')
             root=Path(lab.destination['archive'])
-            archive=lab.archived_path(h,m,root)
+            if h.get('healthReview'):
+                path=media_path(m)
+                require(path.suffix.lower()=='.mkv','Health replacements currently require MKV files.')
+                archive=root/path.name
+            else:archive=lab.archived_path(h,m,root)
             backup=archive.with_name('shrinkarr-'+h['job']+'-pre-replacement.mkv')
             require(str(path)==h['detail'].rsplit(' · Original archived at ',1)[0],'Unexpected output path.')
             if previous:
                 path=path.with_name(previous['result']['file'])
                 backup=archive.with_name('shrinkarr-'+h['job']+'-'+str(len(h.get('priorReplacements',[]))+2)+'-pre-replacement.mkv')
         signature=stamp(path,media_root(m))[:4]
+        if h.get('healthReview') and not previous: require(signature==m['signature'][:4],'File changed. Scan again.')
         require((signature==previous['result']['signature'] if previous else signature[2]==round(h['out']*1e9)),'The library file has changed. Refresh the library.')
         manager_id,f,episode,query,title=resolve(config,tv,path)
         identity=(name,manager_id,f['id'],query,signature,str(backup))
@@ -301,6 +306,9 @@ class Replacements:
         require(delivery.matches(path,signature),'The encode changed. Check the safety copy before continuing.')
         with lab.lock:
             ready()
+            if hasattr(lab,'studio'):
+                lab.studio.data.setdefault('backups',[]).append(str(backup))
+                lab.studio.save()
             if previous: h.setdefault('priorReplacements',[]).append(previous)
             h.pop('cleared',None)
             h['replacement']=dict(target=dict(query,oldId=f['id']),deadline=time.time()+86400,service=name,title=offer[4],backup=str(backup),status='Check download client')
@@ -352,7 +360,7 @@ class Replacements:
                 m=lab.items[str(h['id'])]
                 old=media_path(m).with_suffix('.mkv')
                 root=Path(lab.destination['archive'])
-                original=lab.archived_path(h,m,root)
+                original=Path(request['backup']) if h.get('healthReview') else lab.archived_path(h,m,root)
             found=imported_file(config,request,old)
             if not found: return update('Waiting for import')
             path,source=found

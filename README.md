@@ -6,12 +6,11 @@
 
 <p align="center">
   Find the biggest files in your media library, compare quality, and make smaller MKV copies.<br>
-  Run FFmpeg on one Linux machine or share a queue across multiple workers.
+  Run a single Docker container or share a queue across multiple Docker hosts.
 </p>
 
 <p align="center">
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
-  <a href="#linux-quick-start"><strong>Linux</strong></a> ·
   <a href="#docker-compose-on-linux"><strong>Docker Compose</strong></a> ·
   <a href="#encoding"><strong>Encoders</strong></a> ·
   <a href="docs/guide.md#encoder-workers"><strong>Encoder workers</strong></a> ·
@@ -36,42 +35,38 @@
 
 1. **Choose a folder.** In Library, select **Browse & scan**. Use **Previously scanned folders** to revisit indexed results.
 2. **Queue a title.** Choose a profile, add the title to the queue, and select **Preview**. When the clip is ready, open **Compare → Wipe view** and drag the divider to inspect fine details.
-3. **Choose a [queue destination](docs/guide.md#queue-destination).** Separate copies default to `output/` on Linux or `data/output/` with Compose. Optional replacement keeps the original in an archive you manage.
+3. **Choose a [queue destination](docs/guide.md#queue-destination).** Separate copies default to `data/output/` on the Docker host. Optional replacement keeps the original in an archive you manage.
 4. **Approve the encode.** Follow progress on the dashboard. Check History for the output and archive paths.
 
 [Choose artwork sources](docs/guide.md#optional-artwork) in Settings. Shrinkarr can use TMDB, Jellyfin, video frames, or any combination.
 
-## Linux quick start
+## Compare, check and automate
 
-Install Python 3.9+, Bash, awk, Linux core utilities and FFmpeg 6+ with ffprobe, libx265, libx264, libvpx-vp9, libwebp and zscale. The Python service uses the standard library. You can run it on a CPU without HandBrake or a GPU.
-
-```bash
-# From the extracted Shrinkarr source directory
-./run.sh
-```
-
-Open the [local dashboard](http://127.0.0.1:8765/#dashboard). On a systemd desktop, use `./launch.sh` to open the app in a browser and keep the worker running after the terminal closes. [Desktop launch options](docs/guide.md#desktop-launch)
+- [Quality Lab](docs/guide.md#quality-lab) compares two to four profiles on matching scenes with VMAF and blind playback.
+- [Library Health](docs/guide.md#library-health) checks playback on idle workers. Review flagged timestamps before requesting replacements.
+- [Analytics](docs/guide.md#analytics) tracks storage savings and accounts for archived originals.
+- [Automation](docs/guide.md#automation) offers scheduled scans and queue rules. It starts disabled.
 
 ## Docker Compose on Linux
 
-For Linux on amd64, download [compose.yaml](compose.yaml) and [compose.registry.yaml](compose.registry.yaml) into the same directory. The [public image](https://github.com/flashdancee/Shrinkarr/pkgs/container/shrinkarr) works without a GitHub login. Replace the media path below and run the commands from that directory.
+Docker Compose on Linux amd64 is the supported installation. A CPU is sufficient. Download [compose.yaml](compose.yaml) and [compose.registry.yaml](compose.registry.yaml) into the same directory. The [public image](https://github.com/flashdancee/Shrinkarr/pkgs/container/shrinkarr) works without a GitHub login. Replace the media path below and run the commands from that directory.
 
 ```bash
 mkdir -p data
 export JT_UID="$(id -u)" JT_GID="$(id -g)"
 export JT_MEDIA_PATH=/absolute/path/to/media
-export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=v1.0
+export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=latest
 docker compose -f compose.yaml -f compose.registry.yaml up -d --no-build
 docker compose -f compose.yaml -f compose.registry.yaml exec transcodes cat /app/data/.lab/setup-code
 ```
 
-The last command shows the one-time code for a fresh installation. The example pins v1.0. Use [`latest` for stable builds or `dev` for testing](docs/guide.md#container-images). To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
+The last command shows the one-time code for a fresh installation. This example follows the stable channel. For the 1.1.0 candidate, build from this checkout or use [`dev` after publication](docs/guide.md#container-images) with separate data. Pin a version tag after it has been published. To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
 
 Compose mounts media read-only and keeps settings, logs and output under `./data/`. The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
 
 Open the [local dashboard](http://127.0.0.1:8765/#dashboard) and browse to `/media` inside the container. [Get the first sign-in code](docs/guide.md#first-sign-in-and-setup). Keep it bound to loopback and use an [SSH tunnel](docs/guide.md#docker-hosts-and-mounts) for remote access.
 
-**GPU setup** · [Intel or AMD](docs/guide.md#intel-or-amd) · [NVIDIA](docs/guide.md#nvidia) · [Custom bind mounts](docs/guide.md#docker-hosts-and-mounts)
+**Deployment** · [SMB or NFS](docs/guide.md#nas-mounts) · [Private proxy or custom port](docs/guide.md#private-proxies-and-custom-ports) · [Intel or AMD](docs/guide.md#intel-or-amd) · [NVIDIA](docs/guide.md#nvidia) · [Custom bind mounts](docs/guide.md#docker-hosts-and-mounts)
 
 ## Encoding
 

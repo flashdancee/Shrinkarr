@@ -270,6 +270,79 @@ class WorkerTest(unittest.TestCase):
         self.assertFalse(lab.scan_info['running'])
         self.assertFalse(lab.scan_info['paused'])
 
+    def test_remount_keeps_preferences_but_drops_replacement_consent(self):
+        import shutil
+        other=self.series/'Test.S01E02.mkv'
+        other.write_bytes(b'other')
+        lab=w.Lab()
+        a,b=sorted(lab.items.values(),key=lambda item:item['path'])
+        key=str(a['id'])
+        lab.settings.update(queue=[a['id']],keep=[b['id']],choices={key:3},
+                            ranges={key:{'min':2100,'max':2600}})
+        lab.confirmed_replacements.add(a['id'])
+        for path in (self.media,other):
+            duplicate=path.with_suffix('.new')
+            shutil.copy2(path,duplicate)
+            duplicate.replace(path)
+        lab.scan()
+        self.assertFalse(lab.confirmed_replacements)
+        self.assertNotEqual(lab.items[key]['signature'],a['signature'])
+        self.assertEqual(lab.items[key]['signature'],w.stamp(self.media,w.MEDIA))
+        self.assertNotIn('fingerprint',lab.snapshot()['items'][key])
+        restored=w.Lab()
+        self.assertEqual(restored.settings['queue'],[a['id']])
+        self.assertEqual(restored.settings['keep'],[b['id']])
+        idx,p=w.plan(restored.settings,restored.items[key])
+        self.assertEqual((idx,p['min'],p['max']),(3,2100,2600))
+        self.assertEqual(self.probe.call_count,4)
+
+    def test_ambiguous_same_size_change_held_until_review(self):
+        lab=w.Lab()
+        original=next(iter(lab.items.values()))
+        lab.settings['queue']=[original['id']]
+        ts=self.media.stat().st_mtime_ns
+        self.media.write_bytes(b'edit')
+        w.os.utime(self.media,ns=(ts,ts))
+        lab.scan()
+        current=next(m for m in lab.items.values() if m['available'])
+        self.assertNotEqual(current['id'],original['id'])
+        self.assertTrue(current['reviewSource'])
+        self.assertFalse(lab.settings['queue'])
+        self.assertEqual(lab.settings['keep'],[current['id']])
+        lab.scan()
+        self.assertEqual(lab.settings['keep'],[current['id']])
+        lab.request(dict(action='save',settings=dict(lab.settings,keep=[]),rev=lab.rev))
+        self.assertNotIn('reviewSource',lab.items[str(current['id'])])
+        self.assertFalse(w.Lab().settings['keep'])
+
+    def test_legacy_index_seeds_once_only_on_unchanged_source(self):
+        lab=w.Lab()
+        old=next(iter(lab.items.values()))
+        del old['fingerprint']
+        lab.settings['queue']=[old['id']]
+        lab.scan()
+        self.assertTrue(lab.items[str(old['id'])]['fingerprint'])
+        self.probe.assert_called_once()
+        del lab.items[str(old['id'])]['fingerprint']
+        with patch.object(w,'stamp',return_value=[99,10,*old['signature'][2:]]):
+            lab.scan()
+        self.assertFalse(lab.settings['queue'])
+        self.assertEqual(len(lab.settings['keep']),1)
+
+    def test_scan_omits_both_storage_trees(self):
+        lab=w.Lab()
+        for mode in ('copy','replace'):
+            dest=w.MEDIA/mode
+            (dest/'nested').mkdir(parents=True)
+            self.destination(lab,mode,dest)
+            (dest/'nested'/'movie.mkv').write_bytes(b'copy')
+            with self.assertRaisesRegex(ValueError,'archive and output'):
+                lab.collect(dest/'nested',False,{})
+        lab.scan()
+        self.assertEqual([w.media_path(m) for m in lab.items.values() if m['available']],[self.media])
+        with self.assertRaises(ValueError):
+            self.destination(lab,'copy',self.series)
+
     def test_cached_scan_and_changed_input(self):
         lab=w.Lab()
         m=next(iter(lab.items.values()))

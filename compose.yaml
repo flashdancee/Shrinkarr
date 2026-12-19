@@ -4,8 +4,10 @@ services:
     init: true
     user: "${JT_UID:-1000}:${JT_GID:-1000}"
     ports:
-      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:${JT_PORT:-8765}:8765"
     environment:
+      JT_PORT: "${JT_PORT:-8765}"
+      JT_TRUSTED_ORIGINS: "${JT_TRUSTED_ORIGINS:-}"
       JT_MACHINE_NAME: ${JT_MACHINE_NAME:-shrinkarr}
       JT_TMDB_TOKEN: ${JT_TMDB_TOKEN:-}
       JT_MEDIA_ROOT: ${JT_MEDIA_TARGET:-/media}

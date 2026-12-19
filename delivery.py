@@ -9,6 +9,21 @@ import shutil
 import stat
 
 
+def media_fingerprint(path,size):
+    """Bound network reads for catalog matching. Never use this as a publication checksum."""
+    chunk=16384
+    digest=hashlib.sha256()
+    windows=[(0,size)] if size<=chunk*3 else [(at,chunk) for at in (0,(size-chunk)//2,size-chunk)]
+    with path.open('rb',buffering=0) as f:
+        for at,count in windows:
+            f.seek(at)
+            data=f.read(count)
+            if len(data)!=count:
+                raise ValueError('Source changed while reading media samples.')
+            digest.update(data)
+    return digest.hexdigest()
+
+
 def require_directory(path, write=False):
     if path.resolve(strict=True)!=path or not path.is_dir():
         raise ValueError('Choose a directory without symbolic links.')

@@ -31,3 +31,7 @@
 !live/setup.js
 !live/login.html
 !live/login.js
+
+!studio.py
+!live/studio.js
+!live/studio.css

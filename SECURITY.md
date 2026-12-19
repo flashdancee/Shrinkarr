@@ -15,10 +15,14 @@ settings and use connected services.
 - Use the default loopback binding. For remote use, follow the
   [SSH tunnel instructions](docs/guide.md#docker-hosts-and-mounts).
   Never forward port 8765 to the internet.
+- For a [private reverse proxy](docs/guide.md#private-proxies-and-custom-ports),
+  restrict access at the proxy and list only exact external origins. Restrict
+  direct backend access. Shrinkarr checks the connecting peer and ignores
+  forwarded client addresses.
 - Run as an unprivileged account. Mount only the library you intend to
   process. Keep it read-only and use separate copies until you have tested
-  recovery. The native directory picker can reach folders accessible to
-  the service account. The starting folder does not limit access.
+  recovery. The directory picker can reach folders accessible to
+  the container user. The starting folder does not limit access.
 - Treat every worker as trusted. Use a unique token per worker and remove
   lost workers in Settings. Only enable LAN access on a restricted network.
   HTTP carries worker tokens and media in plaintext.
@@ -40,7 +44,7 @@ details from screenshots and log excerpts before sharing. Replace hostnames,
 addresses, usernames, filenames, paths, tokens and integration URLs with
 examples. Never attach your data folder, environment file or raw API responses.
 
-The private state under `.lab/` (or `data/.lab/` in Docker) can contain
+The private state under `data/.lab/` can contain
 plaintext credentials, library paths, cached images and job details. Worker
 tokens and Compose settings also need protection. Clearing History only
 hides records. If a key leaks, revoke it at its issuer and replace it.

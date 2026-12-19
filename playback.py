@@ -48,7 +48,7 @@ def retained(lines):
     return report
 
 
-def locate(path, kinds):
+def locate(path, kinds, expected=None):
     """Decode only the affected streams to a null sink. No temporary media."""
     audio = bool(kinds - {'video'})
     video = bool(kinds - {'audio'})
@@ -70,12 +70,24 @@ def locate(path, kinds):
                 if 'showinfo' in line and 'pts_time:' in line:
                     match = re.search(r'pts_time:\s*(-?\d+(?:\.\d+)?)', line)
                     if match:
-                        pts['audio' if 'ashowinfo' in line else 'video'] = float(match[1])
+                        stream='audio' if 'ashowinfo' in line else 'video'
+                        seconds=float(match[1])
+                        if expected and stream=='video' and stream in pts and abs(seconds-pts[stream])>3:
+                            observe(report,'timestamp discontinuity',pts[stream])
+                        pts[stream]=seconds
                 elif '[error]' in line or '[warning]' in line or '[fatal]' in line:
                     kind = 'audio' if AUDIO.search(line) else 'video' if VIDEO.search(line) else None
-                    observe(report, line, pts.get(kind, max(pts.values(), default=None)))
-            if proc.wait() != 0:
-                raise ValueError('Playback check failed')
+                    at=pts.get(kind, max(pts.values(), default=None))
+                    observe(report, line, at)
+                    if expected and ('[error]' in line or '[fatal]' in line) and not DAMAGE.search(line):
+                        observe(report,'error decoding media',at)
+            rc=proc.wait()
+            if expected:
+                if rc or 'video' not in pts: raise ValueError('Incomplete decode')
+                if 'audio' not in pts: report.setdefault('windows',[]).append(dict(kind='no audio',start=0,end=0))
+                if pts['video']+3<expected:
+                    report.setdefault('windows',[]).append(dict(kind='short video',start=pts['video'],end=pts['video']))
+            elif rc: raise ValueError('Playback check failed')
         finally:
             timer.cancel()
             if proc.poll() is None:
