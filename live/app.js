@@ -1033,6 +1033,10 @@ function logsPage(){
 }
 let warningsOnly=false,clearedOnly=false
 const hasWarning=h=>!!h?.playback?.windows?.length
+function warningTime(seconds){
+ const ms=Math.round(seconds*1000)
+ return clock(ms/1000)+(ms%1000?'.'+String(ms%1000).padStart(3,'0'):'')
+}
 async function reviewClips(key){
  const [job,report,n,time]=key.split('/')
  const start=Math.max(0,Number(time)-7)
@@ -1040,8 +1044,8 @@ async function reviewClips(key){
  panel.className='clip-review'
  const imported=state.history?.find(h=>h.job===job)?.replacement?.result
  const copies=['original',imported?'replacement':'encoded']
- panel.innerHTML=`<div class="row"><h2>Review playback · ≈ ${clock(time)}</h2><button type="button">Close</button></div>
- <p>Both clips start at ${clock(start)}. Listen for the warning about ${Math.floor(time-start)} seconds in. Browser previews may mask decoding errors.</p>
+ panel.innerHTML=`<div class="row"><h2>Review playback · ≈ ${warningTime(time)}</h2><button type="button">Close</button></div>
+ <p>Both clips start at ${warningTime(start)}. Check playback ${time-start<1?'in the first second':'about '+Math.round(time-start)+' seconds in'}. Browser previews may mask decoding errors.</p>
  <div class="clip-pair">${copies.map((copy,i)=>`<section><strong>${i?(imported?'Imported replacement':'Encoded version'):'Archived original'}</strong>
  <p role="status">${i?'Waiting for original…':'Preparing clip…'}</p><video hidden playsinline controls></video></section>`).join('')}</div>`
  document.body.append(panel)
@@ -1094,8 +1098,8 @@ function playbackTimes(report,limit,job,source='playback'){
 }
 function replacementState(r){
  const v=r.result
+ if(r.status==='Verifying')return ['checking','pulse',v?'Rechecking the imported replacement':'Verifying the imported replacement']
  if(!v){
-  if(r.status==='Verifying')return ['checking','pulse','Verifying the imported replacement']
   if(['Requested','Waiting for import'].includes(r.status))return ['waiting','clock','Waiting for '+r.service+' to import the file']
   return ['partial','alert',r.status]
  }
@@ -1103,6 +1107,19 @@ function replacementState(r){
  if(v.incomplete||!v.windows.length||v.windows.some(w=>!w.covered))return ['partial','alert','Playback check incomplete']
  if(v.identical)return ['partial','alert','Identical audio · review playback']
  return ['clean','check','No errors detected at the checked '+(v.windows.length===1?'time':'times')]
+}
+function partialCheckHint(h){
+ const r=h.replacement,v=r.result
+ if(!v)return 'Check the connection and download status in '+r.service+' before retrying.'
+ if(r.status==='Recheck failed')return 'Could not verify the same file. The previous results are shown. Check that the import is still available and unchanged.'
+ if(!v.incomplete&&v.windows.length&&v.windows.every(w=>w.covered))return 'The audio matches the original. Listen for the same glitch before deleting backups.'
+ if(h.playback.truncated||h.originalCheck?.truncated)return 'The warning list was truncated. Some locations could not be checked.'
+ if(h.originalCheck?.failed)return 'The archived original could not be checked. Retry Check original under Files and safety copies.'
+ if(!v.windows.length&&!h.originalCheck?.windows?.some(w=>Number.isFinite(w.start)))return 'No warning timestamp was available for a spot check. Review the original to locate the glitch.'
+ if(v.windows.some(w=>!w.covered))return 'At least one interval could not be decoded through the warning time. Recheck the imported file or compare the clips.'
+ const located=h.playback.windows.some(w=>w.start==null&&h.originalCheck?.windows?.some(t=>t.kind===w.kind&&Number.isFinite(t.start)))
+ if(located)return 'The encoder missed a timestamp that the archived original check located. Recheck the imported file at the recorded times.'
+ return 'Some warnings could not be fully checked. Recheck the imported file without downloading another release.'
 }
 function replacementStatus(h,full,index){
  const r=h.replacement,v=r.result
@@ -1112,21 +1129,21 @@ function replacementStatus(h,full,index){
  ${index!=null?button('details','Review details','chevron','plain',index):''}</div>`
  const archive=h.detail.split(' · Original archived at ').pop()
  const filename=v?.file||r.importedFile
- const ranges=w=>w.start==null?'Time unavailable':clock(w.start)+(w.end>w.start?'–'+clock(w.end):'')
- const warnings=h.playback.windows.map(w=>`<span>${escapeText(w.kind)} warning · ${ranges(w)}</span>`).join('')
- const checks=v?.windows.map(w=>{
-  const text=w.kinds.length?escapeText(w.kinds.join(', '))+' warning':w.covered?'Passed':'Unverified'
-  return `<span class="${w.kinds.length?'errors':w.covered?'clean':'partial'}">${text} · ${ranges(w)}</span>`
+ const ranges=w=>w.start==null?'Time unavailable':warningTime(w.start)+(w.end>w.start?'–'+warningTime(w.end):'')
+ const original=h.originalCheck?.windows?.length?h.originalCheck:h.playback
+ const warnings=original.windows.map(w=>`<span>${escapeText(w.kind)} warning · ${ranges(w)}</span>`).join('')
+ const checks=mode==='checking'?'<span>Verifying…</span>':v?.windows.map(w=>{
+  const text=w.kinds.length?escapeText(w.kinds.join(', '))+' warning':!w.covered?'Unverified':v.incomplete?'No errors here':'Passed'
+  return `<span class="${w.kinds.length?'errors':w.covered&&!v.incomplete?'clean':'partial'}">${text} · ${ranges(w)}</span>`
  }).join('')
  const hash=!v?(mode==='checking'?'Comparing audio tracks…':'Waiting for file'):
   !v.originalHash||!v.importedHash?'Fingerprint unavailable':v.identical?'Identical compressed audio':'Audio bytes differ'
  const hints={
   waiting:'Checking for an import every minute for up to 24 hours. See '+r.service+' Activity for download progress.',
-  checking:'Checking the flagged intervals and comparing the full audio tracks.',
+  checking:v?'Checking the flagged intervals again using the same imported file.':'Checking the flagged intervals and comparing the full audio tracks.',
   errors:'Try another source and review playback. Keep the safety copies until you verify the new file.',
   clean:'Only the flagged intervals were checked. Listen to both clips before deleting backups.',
-  partial:!v?'Check the connection and download status in '+r.service+' before retrying.':
-   v.identical?'The audio matches the original. Listen for the same glitch before deleting backups.':'Some warnings could not be fully checked. Review playback before deciding.'
+  partial:mode==='partial'?partialCheckHint(h):''
  }
  const compare=[]
  const seen=new Set()
@@ -1134,11 +1151,12 @@ function replacementStatus(h,full,index){
   h[source]?.windows?.forEach((w,i)=>{
    if(!Number.isFinite(w.start)||seen.has(w.start))return
    seen.add(w.start)
-   compare.push(button('reviewClips','Compare at '+clock(w.start),'play',mode!=='errors'&&compare.length===0?'primary':'',h.job+'/'+source+'/'+i+'/'+w.start))
+   compare.push(button('reviewClips','Compare at '+warningTime(w.start),'play',mode!=='errors'&&compare.length===0?'primary':'',h.job+'/'+source+'/'+i+'/'+w.start))
   })
  }
- const retry=v?button('replacement','Try another release','search',mode==='errors'||!compare.length?'primary':'',h.job):
-  mode==='checking'?'':button('verifyImport','Check import now','scan','',h.job)
+ const recheck=v?.incomplete&&mode!=='checking'&&state.checkingPlayback!==h.job?button('recheckImport','Recheck replacement','scan','',h.job):''
+ const retry=mode==='checking'?'':v?button('replacement','Try another release','search',mode==='errors'||!compare.length?'primary':'',h.job):
+  button('verifyImport','Check import now','scan','',h.job)
  return `<section class="import-review ${mode}">
  <div class="import-flag"><span>${icon(symbol,22)}</span><div><b>Replacement check · ${escapeText(r.service)}</b><h3>${escapeText(label)}</h3></div></div>
  <div class="import-line"><div>Archived original<code>${escapeText(archive.split('/').pop())}</code></div><div class="import-times">${warnings}</div></div>
@@ -1147,12 +1165,12 @@ function replacementStatus(h,full,index){
  <div class="import-line"><span>Audio fingerprint</span>${v?`<details><summary>${hash}</summary>First audio track · SHA-256
  <code>Original · ${escapeText(v.originalHash||'Unavailable')}</code><code>Replacement · ${escapeText(v.importedHash||'Unavailable')}</code></details>`:`<span>${hash}</span>`}</div>
  <p>${escapeText(hints[mode])}</p>
- <div class="review-action">${mode==='errors'?retry+compare.join(''):compare.join('')+retry}</div>
+ <div class="review-action">${mode==='errors'?retry+compare.join('')+recheck:compare.join('')+recheck+retry}</div>
  </section>
  <details class="review-fold"><summary>Files and safety copies</summary>
  <p>Archived original · ${escapeText(archive)}</p>
  ${[...(h.priorReplacements||[]),r].map(x=>`<p>${escapeText(x.service)} · ${escapeText(x.title)}</p><p>Safety copy · ${escapeText(x.backup)}</p>`).join('')}
- ${h.healthReview?'':h.originalCheck?.windows?.length?'Archived original warnings'+playbackTimes(h.originalCheck,32):state.checkingPlayback===h.job?'Checking original…':button('checkPlayback','Check original','scan','',h.job)}
+ ${h.healthReview?'':h.originalCheck?.windows?.length?'Encoder warnings'+playbackTimes(h.playback,32):state.checkingPlayback===h.job?'Checking original…':button('checkPlayback','Check original','scan','',h.job)}
  </details>`
 }
 function playbackWarning(h,view='compact',index){
@@ -1978,8 +1996,8 @@ document.addEventListener('click',e=>{
  case 'showCleared':clearedOnly=!clearedOnly;warningsOnly=false;render();break
  case 'reviewHistory':clearedOnly=false;warningsOnly=true;location.hash='history';break
  case 'filterWarnings':warningsOnly=!warningsOnly;render();break
- case 'verifyImport':
-  managerRequest({action:'verify',job:el.dataset.id}).then(r=>{toast(r.message);poll()}).catch(e=>toast(e.message))
+ case 'verifyImport':case 'recheckImport':
+  managerRequest({action:el.dataset.action==='recheckImport'?'recheck':'verify',job:el.dataset.id}).then(r=>{toast(r.message);poll()}).catch(e=>toast(e.message))
   break
  case 'replacement':findReplacement(el.dataset.id);break
  case 'reviewClips':reviewClips(el.dataset.id);break

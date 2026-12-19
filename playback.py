@@ -135,12 +135,18 @@ def check_windows(path, history):
     """Check the reported intervals, merging overlaps and bounding total work."""
     points=set()
     incomplete=False
-    for report in (history.get('playback'),history.get('originalCheck')):
+    original=history.get('originalCheck') or {}
+    # Encoder progress can be missing before the first frame. A complete
+    # archive decode supplies the locations for that specific warning type.
+    located={w.get('kind') for w in original.get('windows',[]) if w.get('start') is not None}
+    located.intersection_update(('audio','video','timing'))
+    for report in (history.get('playback'),original):
         if not report: continue
-        incomplete |= bool(report.get('truncated'))
+        incomplete |= bool(report.get('truncated') or report.get('failed'))
         for w in report.get('windows',[]):
             if w.get('start') is None:
-                incomplete=True
+                if report is original or w.get('kind') not in located:
+                    incomplete=True
                 continue
             start=w['start']
             end=w.get('end') or start
@@ -165,7 +171,8 @@ def check_windows(path, history):
         times=re.findall(r'^out_time_us=(\d+)',result.stdout,re.M)
         frames=re.findall(r'^frame=(\d+)',result.stdout,re.M)
         covered=bool(times and frames and int(frames[-1]) and int(times[-1])/1e6>=last-start)
-        if not covered or result.returncode or (re.search(r'\[(error|fatal)\]',result.stderr) and not kinds):
-            incomplete=True
+        if result.returncode or (re.search(r'\[(error|fatal)\]',result.stderr) and not kinds):
+            covered=False
+        if not covered: incomplete=True
         checked.append(dict(start=first,end=last,kinds=kinds,covered=covered))
     return checked, bool(incomplete or not windows or len(windows)>LIMIT)
