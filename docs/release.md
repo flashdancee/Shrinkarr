@@ -25,6 +25,8 @@ For prereleases use a separate tag and changelog entry such as `v1.2.3-rc.1` wit
 
 ## Prepare a source snapshot
 
+After UI changes, run `node tests/screenshots.cjs` with Playwright and its Chromium browser installed. It captures the current web interface using fictional data and artwork, without a running coordinator. Review the images in `docs/images/` alongside the README before publishing.
+
 1. Review the tracked paths with `git ls-files`. Review the staged diff,
    documentation screenshots, file metadata, examples and test fixtures.
    Use fictional media, machine labels and network examples.

@@ -48,6 +48,8 @@ Check your library for corruption and unintended audio tracks without re-encodin
 - **Check for playback errors.** Sample checks six short clips per file. Deep decodes the entire video and every audio track. During normal encodes, Shrinkarr also records decoder warnings so you can compare the original and encoded clips near the affected timestamps.
 - **Request a replacement.** For eligible MKV files, [choose a release](#replacement-requests) through Sonarr for an episode or Radarr for a movie. Shrinkarr rechecks the imported file. For manual imports, select **Recheck file** to refresh an audio flag.
 
+[![Library Health showing an episode with only descriptive audio and a movie with timestamped video and audio errors](docs/images/library-health.png)](docs/images/library-health.png)
+
 ## What's new in [v1.2.2](https://github.com/flashdancee/Shrinkarr/releases/tag/v1.2.2)
 
 Library Health now sends each worker its next metadata check as soon as it finishes a file. Follow each worker’s speed over the last 30 seconds and limit how many workers can read from your NAS at once. [Upgrade the coordinator and workers together](docs/guide.md#upgrades-and-rollback) to use the faster checks across the pool.
