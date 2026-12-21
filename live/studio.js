@@ -307,7 +307,8 @@ function healthDates(p,plan){
  if(p.unknown)parts.push(healthCount(p.unknown)+' undated '+(plan.include?'included':'excluded'))
  return parts.join(' · ')
 }
-const healthSummary=p=>[healthModes[p.depth][0],p.folder?escapeText(p.folder):'All folders',healthRange(p.days),p.include&&p.days?'Including undated':'',p.skip?'Skip checked':'Repeat all matches'].filter(Boolean).join(' · ')
+const healthLimit=p=>p.maxWorkers?'Up to '+p.maxWorkers+(p.maxWorkers===1?' worker':' workers'):''
+const healthSummary=p=>[healthModes[p.depth][0],healthLimit(p),p.folder?escapeText(p.folder):'All folders',healthRange(p.days),p.include&&p.days?'Including undated':'',p.skip?'Skip checked':'Repeat all matches'].filter(Boolean).join(' · ')
 
 function healthBanner(d){
  const r=d.run, active=d.active, n=d.allIssues??d.issues
@@ -325,14 +326,14 @@ function healthBanner(d){
   return `<div style="--node:${['#61caff','#b8a1ff','#5ee3b8','#ff9877'][i%4]}"><b>${icon('pc',15)} ${escapeText(a.worker)}</b>
   <div class="row">${rates.length?rates.at(-1).toFixed(1)+(r?.plan.depth==='metadata'?' files/min':'×'):'Measuring…'}
   ${rates.length>1?`<svg aria-hidden="true" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points="${points}" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>`:''}</div>
-  <small>${d.paused?'Paused':a.id!=null?studioLabel(catalog[a.id]):'Between files · Last recorded speed'}</small></div>`
+  <small>${d.paused?'Paused':a.id!=null?studioLabel(catalog[a.id]):r?.plan.depth==='metadata'?'Between files':'Between files · Last recorded speed'}</small></div>`
  }).join('')
  return `<div class="lh-hero">
  <svg class="lh-wave" viewBox="0 0 600 124" preserveAspectRatio="none" aria-hidden="true">${wave}</svg>
  <div class="st-actions"><span class="lh-kicker">${icon('pulse')} ${r?healthModes[r.plan.depth][0]+' check':'Read-only checks'} <span class="lh-status ${running?'on':''}">${r?phase:'Idle'}</span></span>
  ${r?`<div class="st-actions"><button data-hpause>${d.paused?icon('play',14)+' Resume':icon('pause',14)+' Pause'}</button><button data-stop>${icon('stop',14)} Stop</button></div>`:''}</div>
  <h2>${r?escapeText(r.plan.folder.split('/').pop()||'All folders'):last?'Last scan · '+escapeText(last.status):'Ready to check your library'}</h2>
- <p>${r?healthRange(r.plan.days)+' · '+r.source+' · '+participants.length+(participants.length===1?' worker':' workers'):last?healthSummary(last.plan):'Choose a scan depth and folder below.'} · Transcodes take priority</p>
+ <p>${r?[healthRange(r.plan.days),r.source,healthLimit(r.plan)||participants.length+(participants.length===1?' worker':' workers'),r.plan.depth==='metadata'?'30s rolling speed':''].filter(Boolean).join(' · '):last?healthSummary(last.plan):'Choose a scan depth and folder below.'} · Transcodes take priority</p>
  ${progress}
  ${studioStats([...(r?[[icon('library',15)+' Remaining',healthCount(d.remaining)],[icon('speed',15)+' Files per hour',d.rate&&running?healthCount(Math.round(d.rate)):'—'],[icon('clock',15)+' Est. time left',d.rate&&running?healthDuration(d.remaining*3600/d.rate):'—']]:[['Indexed',healthCount(d.total)],['Health reports',healthCount(d.checked)],['Last scan',last?healthCount(last.done)+' files':'—']]),[icon('alert',15)+' Needs review',healthCount(n)]])}
  </div>${workers?`<div class="lh-workers">${workers}</div>`:''}
@@ -359,6 +360,9 @@ function healthPlanner(d){
  ${[...healthDays,-1].map(n=>`<button data-days="${n}">${n<0?'Custom':n===0||n===1?healthRange(n):n+' days'}</button>`).join('')}
  </div><label id="hCustom" hidden>Within the last <input id="hDays" type="number" min="1" max="3650" value="14" required> days</label></div>
  </div>
+ <div class="st-actions lh-limit"><label for="hWorkers">${icon('pc',16)} Max workers</label>
+ <input id="hWorkers" type="number" min="1" max="33" step="1" placeholder="All available">
+ <small>Includes the coordinator. Leave blank to use all available nodes.</small></div>
  <div class="st-actions"><label><input type="checkbox" id="hSkip">Skip unchanged files checked at this depth or deeper</label><label id="hUndated"><input type="checkbox" id="hInclude">Include files with no usable date</label></div>
  <small>Uses the date Shrinkarr first saw the file, then its creation or modification date if needed.</small>
  <small data-dates></small>
@@ -419,6 +423,8 @@ async function libraryHealth(panel){
   const custom=day===-1
   find('#hCustom').hidden=!custom
   find('#hUndated').hidden=day===0
+  const workers=find('#hWorkers')
+  plan.maxWorkers=Number(workers.value)
   plan.days=custom?Number(find('#hDays').value):day
   plan.folder=find('#hFolder').value
   plan.skip=find('#hSkip').checked
@@ -428,6 +434,7 @@ async function libraryHealth(panel){
   find('[data-compat]').textContent=info.needsUpdate&&plan.depth!=='deep'?'Only updated nodes handle Metadata and Sample. '+info.needsUpdate+' older worker(s) can still run Deep checks.':''
   find('[data-dates]').textContent=''
   reason.textContent=''
+  if(!workers.validity.valid){label.textContent='Enter 1 to 33 workers or leave blank for all.';return}
   if(custom&&!find('#hDays').validity.valid){label.textContent='Enter 1 to 3,650 whole days.';return}
   if(plan.folder&&!info.folders.includes(plan.folder)){label.textContent='Choose an indexed folder or clear for all folders.';return}
   label.textContent='Counting matching files…'
@@ -462,6 +469,7 @@ async function libraryHealth(panel){
   plan=view==='schedule'?draft.plan:once
   day=healthDays.includes(plan.days)?plan.days:-1
   find('#hFolder').value=plan.folder
+  find('#hWorkers').value=plan.maxWorkers||''
   find('#hSkip').checked=plan.skip
   find('#hInclude').checked=plan.include
   if(day===-1)find('#hDays').value=plan.days

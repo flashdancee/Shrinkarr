@@ -413,6 +413,17 @@ of timed scans unless you include them. All time includes undated files.
 Unchanged files with an equal or deeper successful report are skipped by
 default. A lighter check cannot clear a deeper playback warning.
 
+**Max workers** limits simultaneous health checks, including the coordinator
+when local processing is enabled. Leave it blank to use all eligible nodes.
+Manual and scheduled checks have separate limits. Lower the limit if scans
+interfere with streaming or other storage activity.
+
+Metadata graphs show successful files per minute over the last 30 seconds
+of scan time, including waits between assignments. During the first 30 seconds
+they use the time since each worker joined. Sample and Deep show playback
+speed multiples. Update workers to 1.2.2 for immediate pickup and a single
+probe per health check.
+
 **Schedule checks** has its own on/off switch. Choose daily, Sunday or the
 first of the month and a start time in the displayed coordinator time zone.
 Turning it on saves the displayed rule. Save schedule also works while off.

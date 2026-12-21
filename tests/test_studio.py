@@ -311,7 +311,7 @@ class StudioTests(unittest.TestCase):
 
     def test_dedicated_schedule_survives_restart_and_toggle(self):
         from health import SCHEDULE,PLAN
-        c=dict(SCHEDULE,enabled=True,at='01:15',repeat='weekly',plan=dict(PLAN,days=0))
+        c=dict(SCHEDULE,enabled=True,at='01:15',repeat='weekly',plan=dict(PLAN,days=0,maxWorkers=2))
         for item in self.lab.items.values():item['root']=str(w.ROOT/'external')
         self.lab.save()
         self.assertFalse(self.s.schedule_info()['schedule']['enabled'])
@@ -408,6 +408,43 @@ class StudioTests(unittest.TestCase):
             self.assertNotIn(key,ready)
             self.assertGreater(next(iter(ready.values()))['addedAt'],42)
 
+    def test_metadata_refills_immediately_and_respects_worker_limit(self):
+        from health import PLAN
+        p=dict(PLAN,days=0,depth='metadata',maxWorkers=1)
+        for bad in (-1,True,34,2.5,'2'):
+            with self.assertRaises(ValueError):self.s.validate_plan(dict(p,maxWorkers=bad))
+        self.lab.pool.workers['node']=dict(name='Worker',enabled=True)
+        self.lab.pool.live['node']=dict(studio=True,healthModes=True)
+        self.s.health(plan=p)
+        with patch.object(self.s,'nodes',return_value=['','node']),patch.object(
+                self.lab.pool,'online',return_value=True),patch.object(
+                studio.threading,'Thread') as launch,patch.object(
+                self.s,'execute',side_effect=lambda a,m,out:out.write_text('{}')):
+            self.s.dispatch()
+            self.assertEqual(list(self.s.active),[''])
+            self.assertEqual(launch.call_count,1)
+            self.s.check_one(self.s.active[''],self.lab.items['1'])
+            self.assertEqual(launch.call_count,2)
+            self.assertEqual(self.s.active['']['id'],2)
+            self.s.check_one(self.s.active[''],self.lab.items['2'])
+            self.assertFalse(self.s.scanning)
+            self.assertEqual(self.s.data['healthRuns'][0]['done'],2)
+
+    def test_rolling_rates_count_successes_and_age_out_while_waiting(self):
+        from health import PLAN
+        self.s.health(plan=dict(PLAN,days=0,depth='metadata'))
+        m=self.lab.items['1']
+        a=self.s.reserve('',m,'health',w.initial()['profiles'][0],0)
+        a['depth']='metadata'
+        for t in (1,2,28):
+            self.s.run['seconds']=t
+            self.s.health_result(a,m,dict(windows=[]))
+        self.s.health_result(a,m,dict(windows=[],error='incomplete'))
+        for t,expected in [(30,6),(31,4),(32,2),(58,0)]:
+            self.s.run['seconds']=t
+            self.s.metadata_rates()
+            self.assertEqual(self.s.health_info()['workers'][0]['speeds'][-1],expected)
+
     def test_worker_speed_survives_gaps_but_not_the_end_of_a_scan(self):
         from health import PLAN
         self.s.health(plan=dict(PLAN,days=0,depth='metadata'))
@@ -418,8 +455,13 @@ class StudioTests(unittest.TestCase):
             busy=self.s.health_info()
             self.assertEqual(busy['workers'],busy['active'])
             self.assertEqual(busy['workers'][0]['id'],m['id'])
+            # Queue preemption prevents another assignment during this gap.
+            self.lab.running=True
+            self.s.ticked=time.monotonic()-1.1
             with patch.object(self.s,'execute',side_effect=lambda a,m,out:out.write_text('{}')):
                 self.s.check_one(a,m)
+            self.assertFalse(self.s.active)
+            self.lab.running=False
             gap=self.s.health_info()
             self.assertFalse(gap['active'])
             self.assertIsNone(gap['workers'][0]['id'])

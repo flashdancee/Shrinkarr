@@ -15,7 +15,7 @@ import encoders
 import scratch
 
 VERSION=1  # Wire protocol. Compatible releases can run together.
-SOFTWARE='1.2.1'
+SOFTWARE='1.2.2'
 REVISION=os.getenv('JT_REVISION','')
 if not re.fullmatch('[0-9a-f]{40}',REVISION):
     REVISION=''
@@ -190,6 +190,20 @@ class Pool:
                 return dict(action='upgrade')
             t=self.tickets.get(wid)
             job=msg.get('job')
+            waited=False
+            if not job and msg.get('waitForJob') is True and (not t or t['done'] or t['active']['cancelled']):
+                # Keep the normal three-second heartbeat cadence but let a new
+                # assignment wake the idle worker, even during ticket cleanup.
+                def ready():
+                    ticket=self.tickets.get(wid)
+                    return (wid not in self.workers or wid in self.clean_requests or
+                            bool(ticket and not ticket['done'] and not ticket['active']['cancelled']))
+                waited=not self.changed.wait_for(ready,timeout=3)
+                require(wid in self.workers and self.live[wid]['session']==session)
+                now=time.monotonic()
+                self.live[wid]['seen']=now
+                t=self.tickets.get(wid)
+                if t and (t['done'] or t['active']['cancelled']):t=None
             if not t:
                 if job:return dict(action='stop')
                 # A worker may finish starting just after the user starts a queue.
@@ -204,7 +218,7 @@ class Pool:
                     failed=not report or report.get('error')
                     self.lab.events.emit('Warning' if failed else 'Info','Workers',
                         self.workers[wid]['name']+(' cleanup failed' if failed else ' cleanup complete'))
-                return dict(action='idle',hours=self.config.get('cleanupHours',24),clean=self.clean_requests.get(wid))
+                return dict(action='idle',hours=self.config.get('cleanupHours',24),clean=self.clean_requests.get(wid),waited=waited)
             a=t['active']
             if t['done'] or a['cancelled']:
                 return dict(action='stop')
@@ -273,6 +287,7 @@ class Pool:
             a['stage']='Waiting for worker'
             t=self.tickets[wid]=dict(active=a,spec=spec,seen=time.monotonic(),session=None,done=False,
                 write=write,file=f,offset=0,limit=max(spec['size']*2,512*1024**2),digest=hashlib.sha256())
+            self.changed.notify_all()
             if spec.get('task')=='health': t['limit']=32768
             elif spec.get('task')=='sample': t['limit']=128*1024**2
             try:

@@ -487,6 +487,35 @@ class DistributedTest(unittest.TestCase):
             self.assertTrue(released.wait(timeout=2))
             t.join(timeout=2)
 
+    def test_waiting_worker_wakes_on_ticket_without_losing_heartbeat(self):
+        waiting=threading.Event()
+        original=self.pool.changed.wait_for
+        def wait(predicate,timeout):
+            waiting.set()
+            return original(predicate,timeout)
+        responses=[]
+        msg=dict(waitForJob=True,session=self.session,version=pool.VERSION,codecs=['x265'],
+                 studio=True,healthModes=True)
+        with patch.object(self.pool.changed,'wait_for',side_effect=wait):
+            poll=threading.Thread(target=lambda:responses.append(self.pool.poll(self.wid,msg,'local')),daemon=True)
+            poll.start()
+            self.assertTrue(waiting.wait(1))
+            src=w.MEDIA/'source.mkv'
+            src.write_bytes(b'abc')
+            a=dict(job='a'*16,worker=self.wid,profile=dict(encoder='x265'),cancelled=False,paused=False)
+            spec=dict(task='health',depth='metadata')
+            task=threading.Thread(target=self.pool.run,args=(a,src,self.root/'out',spec,lambda l:None),daemon=True)
+            task.start()
+            poll.join(1)
+            self.assertFalse(poll.is_alive())
+            self.assertEqual(responses[0]['action'],'encode')
+            self.assertEqual(self.poll(job=a['job'],exit=1),'accepted')
+            task.join(1)
+            self.assertFalse(task.is_alive())
+        with patch.object(self.pool.changed,'wait_for',return_value=False):
+            self.assertTrue(self.pool.poll(self.wid,msg,'local')['waited'])
+        self.assertFalse(self.pool.poll(self.wid,dict(msg,waitForJob=False),'local')['waited'])
+
     def test_fenced_transfer_and_late_results(self):
         job='a'*16
         a=dict(job=job,worker=self.wid,profile=dict(encoder='qsv'),cancelled=False,paused=False)

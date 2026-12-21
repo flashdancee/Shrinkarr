@@ -186,7 +186,9 @@ class Studio(Health):
                id=m['id'],job=secrets.token_hex(8),cancelled=False,paused=False,task=task,profile=p,index=index)
         self.active[wid]=a
         if task=='health' and wid not in self.health_workers:
-            self.health_workers[wid]=dict(worker=a['machine'],speeds=deque(maxlen=16))
+            since=self.run['seconds'] if self.run else 0
+            self.health_workers[wid]=dict(worker=a['machine'],speeds=deque(maxlen=16),
+                                          completed=deque(),since=since,sampled=since)
         return a
 
     def execute(self,a,m,out,offset=0):
@@ -329,6 +331,7 @@ class Studio(Health):
         except Exception:
             result['error']='Check incomplete. Verify access or rescan the file.'
         with self.lab.lock:
+            if self.run:self.advance_health()
             del self.active[a['worker']]
             if a['cancelled'] or a.get('lost'):
                 if self.scanning:self.pending.appendleft(key)
@@ -341,6 +344,9 @@ class Studio(Health):
                     self.lab.catalog_rev=secrets.token_hex(8)
                     self.lab.rev=secrets.token_hex(8)
                 self.store_report(key,merged)
+                # Refill short checks immediately. dispatch still enforces the
+                # scan limit, pause state, queue priority and worker eligibility.
+                if a.get('depth')=='metadata':self.dispatch()
 
     def store_report(self,key,report):
         try:
@@ -352,10 +358,8 @@ class Studio(Health):
 
     def dispatch(self):
         if not self.scanning:return
-        now=time.monotonic()
-        if not self.paused and (self.active or self.run.get('busy')):
-            self.run['seconds']+=now-self.ticked
-        self.ticked=now
+        self.advance_health()
+        if self.run['plan']['depth']=='metadata':self.metadata_rates()
         self.run['busy']=False
         if self.paused or self.bench or self.lab.jobs() or self.lab.running or self.lab.scan_info['running']:return
         if not self.pending and not self.active:
@@ -368,6 +372,8 @@ class Studio(Health):
         seats=int(pool.config['local'])+sum(pool.online(k) and pool.live[k].get('studio',False)
                                           and (depth=='deep' or pool.live[k].get('healthModes',False))
                                           and v['enabled'] for k,v in pool.workers.items())
+        limit=self.run['plan'].get('maxWorkers',0)
+        if limit:seats=min(seats,limit)
         for _ in range(min(200,len(self.pending))):
             if len(self.active)>=seats:break
             key=self.pending.popleft()

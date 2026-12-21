@@ -138,6 +138,8 @@ dialog.st-review{width:min(780px,95vw)}
 .lh-plan .lh-modes button[aria-pressed=true],.lh-plan .lh-dates button[aria-pressed=true]{background:var(--tint);border-color:var(--brand)}
 .lh-fields{grid-template-columns:minmax(180px,1fr) minmax(490px,2fr);color:#c9cddd;font-size:13px}
 .lh-fields>label{display:block}
+.lh-limit label{display:flex;align-items:center;gap:6px}
+.lh-limit input{width:145px;max-width:100%}
 .lh-plan .lh-modes button[aria-pressed=true]{color:var(--text)}
 .lh-hero .st-stats strong{color:var(--text)}
 .lh-fields input,.lh-dates{height:42px;width:100%;margin-top:6px}

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v1.2.2 — 2026-12-21
+
+### Changed
+
+- Metadata checks dispatch the next file immediately. Updated workers wake when assigned work and probe each health check file once.
+- Library Health graphs show rolling 30-second metadata throughput, including time spent waiting for work.
+- Limit concurrent health workers per manual, queued or scheduled scan. Existing schedules continue to use all available nodes.
+
 ## v1.2.1 — 2026-12-21
 
 ### Fixed

@@ -134,19 +134,25 @@ class Agent:
             require(p['encoder'] in self.codecs and type(msg['tune']) is bool and msg['scope'] in ('series','file'))
             shared=msg.get('seriesTuning',False)
             require(type(shared) is bool)
-            seconds,v=w.probe(src)
-            estimate=(p['max']+max(768,p['audio']))*seconds*125
-            needed=estimate*1.5 if msg['tune'] or shared else stamp[2]
-            # A read-only decode or six-second sample does not need a full output file.
-            if msg.get('task'):needed=0
-            require(shutil.disk_usage(d).free>max(500_000_000,needed),'Worker scratch space is low')
-            args=w.engine_args(src,p,msg['index'],v.get('color_transfer') in ('smpte2084','arib-std-b67'),
-                               msg['minimum'],seconds,msg['tune'],False,40,msg['scope'],self.hardware,shared)
-            env=dict(os.environ,TMPDIR=str(d),HOME=str(d),XDG_CACHE_HOME=str(d),XDG_CONFIG_HOME=str(d),LC_ALL='C')
-            cmd=['/usr/bin/bash',str(w.ROOT/'engine.sh'),*map(str,args)]
-            if msg.get('task'):
+            # Health commands probe once in studio.diagnose. Only encodes and
+            # Quality Lab previews need engine arguments and source duration.
+            needed=0
+            if msg.get('task')=='health':
                 from studio import task_command
-                cmd=task_command(msg,src,args,seconds)
+                cmd=task_command(msg,src,None,None)
+            else:
+                seconds,v=w.probe(src)
+                args=w.engine_args(src,p,msg['index'],v.get('color_transfer') in ('smpte2084','arib-std-b67'),
+                                   msg['minimum'],seconds,msg['tune'],False,40,msg['scope'],self.hardware,shared)
+                if msg.get('task'):
+                    from studio import task_command
+                    cmd=task_command(msg,src,args,seconds)
+                else:
+                    estimate=(p['max']+max(768,p['audio']))*seconds*125
+                    needed=estimate*1.5 if msg['tune'] or shared else stamp[2]
+                    cmd=['/usr/bin/bash',str(w.ROOT/'engine.sh'),*map(str,args)]
+            require(shutil.disk_usage(d).free>max(500_000_000,needed),'Worker scratch space is low')
+            env=dict(os.environ,TMPDIR=str(d),HOME=str(d),XDG_CACHE_HOME=str(d),XDG_CONFIG_HOME=str(d),LC_ALL='C')
             proc=subprocess.Popen(cmd,cwd=d,env=env,
                 stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
                 errors='replace',start_new_session=True)
@@ -198,7 +204,7 @@ class Agent:
         last=None
         while True:
             try:
-                msg=self.poll()
+                msg=self.poll(waitForJob=True)
                 action=msg['action']
                 if action!=last:
                     print('Coordinator:',action,flush=True)
@@ -209,6 +215,7 @@ class Agent:
                         self.cleaned=msg['clean']
                         continue
                     self.storage.automatic(msg.get('hours'))
+                    if msg.get('waited'):continue
                 if action=='encode':
                     with sleep_guard():
                         self.encode(msg)

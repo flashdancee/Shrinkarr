@@ -82,7 +82,9 @@ class Health:
         return self.scope_cache
 
     def validate_plan(self,p,*,saved=False):
-        w.check(type(p) is dict and p.keys()==PLAN.keys() and p['depth'] in DEPTHS)
+        # Existing queued plans and schedules predate the optional worker cap.
+        w.check(type(p) is dict and p.keys()-{'maxWorkers'}==PLAN.keys() and p['depth'] in DEPTHS)
+        w.integer(p.get('maxWorkers',0),0,33)
         w.integer(p['days'],0,3650)
         w.check(type(p['skip']) is bool and type(p['include']) is bool)
         w.check(isinstance(p['folder'],str) and (not p['folder'] or saved or p['folder'] in self.folders()[2]),
@@ -182,17 +184,38 @@ class Health:
             self.run=None
             self.save()
 
+    def advance_health(self):
+        now=time.monotonic()
+        if not self.paused and (self.active or self.run.get('busy')):
+            self.run['seconds']+=now-self.ticked
+        self.ticked=now
+
+    def metadata_rates(self):
+        # Sample once per second of scan time, including waits for assignment.
+        # Keep only the last 30 seconds of completions, even on very long runs.
+        now=self.run['seconds']
+        for stats in self.health_workers.values():
+            times=stats['completed']
+            while times and times[0]<=now-30:times.popleft()
+            elapsed=now-stats['since']
+            if elapsed<1 or now-stats['sampled']<1:continue
+            stats['speeds'].append(round(60*len(times)/min(30,elapsed),2))
+            stats['sampled']=now
+
     def health_result(self,a,m,result):
         if not self.run:return
         self.run['done']+=1
         if result.get('error'):self.run['failed']+=1
         if result['windows'] or self.audio_issue(str(m['id'])):self.run['flagged']+=1
-        if not result.get('error'):
+        if result.get('error'):return
+        stats=self.health_workers[a['worker']]
+        if a['depth']=='metadata':
+            stats['completed'].append(self.run['seconds'])
+        else:
             elapsed=max(.01,time.monotonic()-a['started'])
             seconds=m['min']*60
             if a['depth']=='sample':seconds=min(seconds,60)
-            rate=(60 if a['depth']=='metadata' else seconds)/elapsed
-            self.health_workers[a['worker']]['speeds'].append(round(rate,2))
+            stats['speeds'].append(round(seconds/elapsed,2))
 
     def health_info(self):
         # A poll can land entirely between two short metadata probes. Keep
@@ -230,6 +253,7 @@ class Health:
         if action=='cancel':self.finish_health('Stopped')
         if action=='pauseHealth':
             w.check(self.scanning and type(b['paused']) is bool,'No active check.')
+            self.advance_health()
             self.paused=b['paused']
             if self.paused:self.interrupt()
         if action=='queueHealth':
