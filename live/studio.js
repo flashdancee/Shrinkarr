@@ -135,12 +135,155 @@ function showComparison(box,run,clips,discard){
  paint()
 }
 
+function trackInfo(t){
+ const lang=t.language.toLowerCase()
+ const language=({eng:'English',en:'English',fra:'French',fre:'French',fr:'French',spa:'Spanish',es:'Spanish',deu:'German',ger:'German',ita:'Italian',jpn:'Japanese',und:'Unknown'})[lang]||lang.toUpperCase()
+ const channels=t.channels===2?'2.0 Stereo':t.channels===1?'1.0 Mono':t.layout||(t.channels?t.channels+' channels':'Unknown')
+ return [language,t.codec.toUpperCase()||'Unknown',channels].map(escapeText)
+}
+
+function trackTable(tracks){
+ if(!tracks)return '<p role="status">Reading audio tracks…</p>'
+ if(!tracks.length)return '<p>No audio tracks</p>'
+ return `<strong>${tracks.length} audio track${tracks.length===1?' only':'s'}</strong>
+ <div class="st-track-scroll"><table aria-label="Audio tracks">
+ <thead><tr><th>Track</th><th>Language</th><th>Codec</th><th>Channels</th><th>Type</th></tr></thead>
+ <tbody>${tracks.map((t,i)=>`<tr><td>${i+1} ${t.default?'<span>Default</span>':''}</td>
+ ${trackInfo(t).map(s=>`<td>${s}</td>`).join('')}
+ <td><details><summary class="st-kind" data-kind="${escapeText(t.kind)}" title="${escapeText(t.reason)}">${escapeText(t.kind)}</summary>
+ <p>${escapeText(t.reason)}</p></details></td></tr>`).join('')}</tbody></table></div>`
+}
+
+function reviewAudio(id,getTracks){
+ const m=catalog[id],panel=document.createElement('dialog')
+ const last=Math.max(0,Math.floor(m.min*60)-20)
+ let start=Math.min(last,30,Math.floor(m.min*30)),track=0,request=null,url=null
+ panel.className='st-review'
+ panel.setAttribute('aria-labelledby','st-review-title')
+ panel.innerHTML=`<div class="row"><h2 id="st-review-title">Review audio</h2><button data-close>Close</button></div>
+ <p>${studioLabel(m)}</p>
+ <div class="st-choice"></div>
+ <div class="st-player"><video controls playsinline hidden></video><div role="status" class="st-loading">Reading audio tracks…</div></div>
+ <div class="st-actions" hidden>${['Beginning','25%','50%','75%','Random'].map((label,i)=>`<button data-scene="${i}">${label}</button>`).join('')}
+ <output></output></div>`
+ const find=s=>panel.querySelector(s)
+ const video=find('video'),status=find('[role=status]'),controls=find('.st-actions')
+ function stop(){
+  if(request){
+   request.controller.abort()
+   studioAPI('cancelReview',{preview:request.preview}).catch(()=>{})
+   request=null
+  }
+  video.onerror=null
+  video.hidden=true
+  if(url){
+   video.pause()
+   video.removeAttribute('src')
+   video.load()
+   URL.revokeObjectURL(url)
+   url=null
+  }
+ }
+ function failed(message,retry){
+  stop()
+  status.hidden=false
+  status.className='st-retry'
+  status.textContent=message
+  const button=document.createElement('button')
+  button.textContent='Retry'
+  button.onclick=retry
+  status.append(button)
+ }
+ async function prepare(){
+  stop()
+  const current={controller:new AbortController(),preview:crypto.getRandomValues(new Uint32Array(4)).join('-')}
+  request=current
+  status.hidden=false
+  status.className='st-loading'
+  status.textContent=`Preparing ${Math.min(20,Math.ceil(m.min*60))}-second clip…`
+  find('output').textContent=clock(start)+' – '+clock(Math.min(start+20,m.min*60))
+  try{
+   const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},signal:current.controller.signal,
+    body:JSON.stringify({health:id,index:'audio',track,start,preview:current.preview})})
+   if(!res.ok)throw Error()
+   const blob=await res.blob()
+   if(!panel.open||request!==current)return
+   request=null
+   url=URL.createObjectURL(blob)
+   video.onerror=()=>failed('Unable to play this clip.',prepare)
+   video.src=url
+   status.hidden=true
+   video.hidden=false
+   video.play().catch(()=>{}) // Native controls remain available when autoplay is blocked.
+  }catch{
+   if(panel.open&&request===current){
+    request=null
+    failed('Clip unavailable. Check the source file or try again.',prepare)
+   }
+  }
+ }
+ async function load(){
+  status.textContent='Reading audio tracks…'
+  status.className='st-loading'
+  try{
+   const tracks=await getTracks()
+   if(!panel.open)return
+   if(!tracks.length){status.className='';status.textContent='No audio tracks found.';return}
+   const english=t=>/^(en|eng|english)(-|$)/i.test(t.language)
+   const described=t=>t.kind==='Descriptive'
+   const first=tracks.find(t=>english(t)&&described(t))||tracks.find(described)||tracks.find(t=>t.default)||tracks[0]
+   track=tracks.indexOf(first)
+   const labels=tracks.map((t,i)=>[`Track ${i+1}`, ...trackInfo(t),escapeText(t.kind),t.default?'Default':''].filter(Boolean).join(' · '))
+   find('.st-choice').innerHTML=tracks.length===1?labels[0]:
+    `<label>Audio track<select>${labels.map((label,i)=>`<option value="${i}" ${i===track?'selected':''}>${label}</option>`).join('')}</select></label>`
+   if(tracks.length>1)find('select').onchange=e=>{track=Number(e.target.value);prepare()}
+   controls.hidden=false
+   prepare()
+  }catch{if(panel.open)failed('Unable to read tracks. Check the source file.',load)}
+ }
+ controls.onclick=e=>{
+  const btn=e.target.closest('[data-scene]')
+  if(!btn)return
+  const scene=Number(btn.dataset.scene)
+  start=scene===4?Math.floor(Math.random()*(last+1)):Math.min(last,Math.floor(m.min*60*scene/4))
+  for(const b of controls.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===btn))
+  prepare()
+ }
+ find('[data-close]').onclick=()=>panel.close()
+ panel.onclose=()=>{stop();panel.remove()}
+ document.body.append(panel)
+ panel.showModal()
+ load()
+}
+
 async function libraryHealth(panel){
+ const pending=new Map()
+ let findings=new Map()
+ async function getTracks(row){
+  if(row.tracks)return row.tracks
+  const id=row.id
+  if(!pending.has(id)){
+   pending.set(id,studioAPI('audioTracks',{id}).then(d=>d.tracks).finally(()=>pending.delete(id)))
+  }
+  row.tracks=await pending.get(id)
+  return row.tracks
+ }
+ // Resolve legacy entries one by one so opening Health doesn't flood a NAS.
+ async function fillTracks(rows,seq){
+  for(const row of rows){
+   if(!row.audioIssue||row.tracks||row.audioIssue==='missing')continue
+   if(!panel.isConnected||seq!==generation)return
+   const box=panel.querySelector('[data-tracks="'+row.id+'"]')
+   try{box.innerHTML=trackTable(await getTracks(row))}
+   catch{box.textContent='Could not read tracks. Select Review audio to retry.'}
+  }
+ }
  let offset=0,audioOnly=false
  async function refresh(action='health',full=false){
   const seq=++generation
   const d=await studioAPI(action,{offset,full,audioOnly})
   if(!panel.isConnected||seq!==generation)return
+  findings=new Map(d.rows.map(r=>[String(r.id),r]))
   panel.innerHTML=studioHero(icon('pulse')+'  READ-ONLY SCAN',d.running?d.active.length?'Checking playback':'Waiting for idle encoders':'Library health',
    'Decode video and audio without changing your files. Normal queue jobs take priority. Unchanged files are skipped unless you run a full check.',
    studioStats([['Indexed',d.total],['Playback checked',d.checked],['Needs review',d.issues],['Remaining',d.remaining]]))+
@@ -158,11 +301,13 @@ async function libraryHealth(panel){
    ${d.rows.map(r=>`<article class="st-issue ${r.audioIssue?audioSeverity(r.audioIssue):''}"><div><strong>${studioLabel(catalog[r.id])}</strong>
    ${r.audioIssue?`<div>${audioBadge(r.audioIssue)}</div><p>${audioReason[r.audioIssue]}</p><p>${escapeText(catalog[r.id].path.split('/').pop())}</p>`:''}
    ${r.at?`<p>${escapeText(r.worker)} · ${new Date(r.at).toLocaleString()}</p>`:''}</div>
+   ${r.audioIssue?`<div class="st-tracks" data-tracks="${r.id}">${trackTable(r.audioIssue==='missing'?[]:r.tracks)}</div>`:''}
    <div class="st-actions">${r.error?escapeText(r.error):r.windows.map((v,i)=>`<button data-file="${r.id}" data-index="${i}">${icon('play',14)} ${escapeText(v.kind)} · ≈ ${clock(v.start||0)}</button>`).join('')}
    ${r.audioIssue&&r.audioIssue!=='missing'?`<button data-file="${r.id}" data-index="audio">${icon('play',14)} Review audio</button>`:''}
    ${r.audioIssue?`<button data-ignore="${r.id}">Ignore audio flag</button>`:''}
    ${(r.audioIssue||r.windows.length)&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${audioOnly?'No audio flags to review.':d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
    <div class="st-actions">${offset?'<button data-prev>Previous</button>':''}${offset+50<d.issues?'<button data-next>Next</button>':''}</div></section>`
+  fillTracks(d.rows,seq)
   if(d.running)setTimeout(()=>{if(panel.isConnected&&seq===generation)refresh().catch(e=>toast(e.message))},2200)
  }
  let generation=0
@@ -171,8 +316,11 @@ async function libraryHealth(panel){
   if(!btn)return
   const d=btn.dataset
   try{
-   if(d.file){
-    const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({health:d.file,index:d.index==='audio'?'audio':+d.index})})
+   if(d.file&&d.index==='audio'){
+    const row=findings.get(d.file)
+    reviewAudio(d.file,()=>getTracks(row))
+   }else if(d.file){
+    const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({health:d.file,index:+d.index})})
     if(!res.ok)throw Error('Clip unavailable. Check the source file.')
     const url=URL.createObjectURL(await res.blob())
     modal('Review playback',`<video src="${url}" controls autoplay style="width:100%"></video>`)

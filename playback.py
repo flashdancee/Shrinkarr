@@ -2,6 +2,7 @@
 import re
 import subprocess
 import threading
+import time
 
 # Match decoder symptoms, not generic severity tags (e.g. x265 NUMA errors).
 DAMAGE = re.compile(
@@ -25,29 +26,54 @@ def description_hint(text):
     return bool(DESCRIPTION.search(re.sub(r'[\W_]+',' ',text)))
 
 
-def audio_status(streams,name):
-    """Classify the entire file, independently of which track is default."""
+def audio_tracks(streams):
+    """Keep audio stream order so list positions match FFmpeg's 0:a:N."""
     tracks=[]
     for s in streams:
         if s.get('codec_type')!='audio': continue
         tags={k.lower():v for k,v in s.get('tags',{}).items()}
         flags=s.get('disposition',{})
-        language=tags.get('language','und').lower().split('-')[0]
-        titles=[tags.get(k,'').strip() for k in ('title','handler_name')]
-        described=bool(flags.get('visual_impaired')) or any(
-            description_hint(t) or re.search(r'\b(?:descriptive|AD)\b',t,re.I)
-            for t in titles)
-        commentary=flags.get('comment') or any(re.search(r'\bcommentary\b',t,re.I) for t in titles)
-        tracks.append((language in ('eng','en','english'),described,commentary))
+        language=tags.get('language','und').strip().lower()[:24] or 'und'
+        visual=bool(flags.get('visual_impaired'))
+        described=visual
+        commentary=bool(flags.get('comment'))
+        reasons=['Visual impairment flag set.' if visual else 'No visual impairment flag.']
+        if commentary:reasons.append('Commentary flag set.')
+        for k,label in [('title','Title'),('handler_name','Handler')]:
+            t=tags.get(k,'').strip()
+            if not t:continue
+            reasons.append(f'{label} “{t[:100]}”.')
+            if description_hint(t) or re.search(r'\b(?:descriptive|AD)\b',t,re.I):described=True
+            if re.search(r'\bcommentary\b',t,re.I):commentary=True
+        if described:kind='Descriptive'
+        elif commentary:kind='Commentary'
+        elif language not in ('und','unk','zxx') and re.search(r'\b(?:main|standard|original|regular)\b',tags.get('title',''),re.I):
+            kind='Standard'
+        else:
+            kind='Unknown'
+            reasons.append('No clear track type in the metadata.')
+        tracks.append(dict(language=language,codec=s.get('codec_name','')[:24],
+                           channels=s.get('channels'),layout=s.get('channel_layout','')[:32],
+                           default=bool(flags.get('default')),kind=kind,reason=' '.join(reasons)))
+    return tracks
+
+
+def track_status(tracks,name):
+    """Classify the entire file, independently of which track is default."""
     if not tracks:return 'missing'
-    if all(ad for _,ad,_ in tracks):return 'only'
-    english=any(en and not ad and not comment for en,ad,comment in tracks)
-    if any(ad for _,ad,_ in tracks):
-        if english:return 'standard'
-        if any(en and ad for en,ad,_ in tracks):return 'preferred'
+    if all(t['kind']=='Descriptive' for t in tracks):return 'only'
+    english={t['kind'] for t in tracks if t['language'].split('-')[0] in ('eng','en','english')}
+    regular=bool(english & {'Standard','Unknown'})
+    if any(t['kind']=='Descriptive' for t in tracks):
+        if regular:return 'standard'
+        if 'Descriptive' in english:return 'preferred'
         return 'unknown'
     if description_hint(name):return 'possible'
-    return 'standard' if english else 'unknown'
+    return 'standard' if regular else 'unknown'
+
+
+def audio_status(streams,name):
+    return track_status(audio_tracks(streams),name)
 
 
 def observe(report, line, seconds=None):
@@ -132,23 +158,37 @@ def locate(path, kinds, expected=None):
 _review_slot = threading.BoundedSemaphore(1)
 
 
-def review_clip(path, seconds):
+def review_clip(path, seconds, *, track=None, cancel=None):
     """Produce a short, browser-playable copy in memory, one request at a time."""
-    if not _review_slot.acquire(blocking=False):
+    # Let a cancelled preview release its slot when switching scenes or tracks.
+    if not _review_slot.acquire(timeout=2 if cancel else 0):
         raise ValueError('Another review clip is being prepared.')
     try:
-        result = subprocess.run([
+        if cancel and cancel.is_set():raise ValueError('Review cancelled.')
+        args=[
             'ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
-            '-ss', str(max(0, seconds - 7)), '-threads', '2', '-i', str(path),
-            '-t', '20', '-map', '0:V:0', '-map', '0:a:0?', '-map_metadata', '-1',
+            '-ss', str(max(0, seconds - 7) if track is None else seconds), '-threads', '2', '-i', str(path),
+            '-t', '20', '-map', '0:V:0', '-map', '0:a:0?' if track is None else f'0:a:{track}', '-map_metadata', '-1',
             '-vf', "scale=-2:'min(720,ih)'", '-c:v', 'libx264', '-threads', '2',
             '-preset', 'veryfast', '-crf', '19', '-maxrate', '5M', '-bufsize', '5M',
             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
             '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'
-        ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
-        if b'mdat' not in result.stdout:
+        ]
+        with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+            deadline=time.monotonic()+60
+            try:
+                while True:
+                    if cancel and cancel.is_set():raise ValueError('Review cancelled.')
+                    try:
+                        clip,_=proc.communicate(timeout=.15 if cancel else 60)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic()>=deadline:raise
+            finally:
+                if proc.poll() is None:proc.kill()
+        if proc.returncode or b'mdat' not in clip:
             raise ValueError('No playable frames.')
-        return result.stdout
+        return clip
     finally:
         _review_slot.release()
 

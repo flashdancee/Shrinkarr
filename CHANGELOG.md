@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v1.1.3 — 2026-12-21
+
+### Added
+
+- Library Health shows audio track counts, formats, languages, channel layouts, default tracks and the metadata behind each track label.
+- Review audio opens immediately with a loading indicator, track selector for multi-track files, scene shortcuts and a retry option. Switching tracks replays the same scene. Closing the window cancels preview generation.
+
 ## v1.1.2 — 2026-12-21
 
 ### Added

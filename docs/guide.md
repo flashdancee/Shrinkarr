@@ -423,7 +423,16 @@ Manual selections remain available. **Ignore audio flag** allows that file
 through the rule. **Restore ignored audio flags** restores all audio flags.
 Playback errors remain visible independently.
 
-**Review audio** plays a short sample of the first track. For eligible MKVs,
+Each audio finding lists the file's tracks, languages, codecs, channels and
+default marker. Expand a track type to see the tags behind it. **Unknown**
+means the tags don't establish the type. Existing findings can load missing
+track details when you open Library Health.
+
+**Review audio** prepares up to 20 seconds of video with the selected audio
+track. When available, it starts with descriptive English. Choose another
+track to replay the same scene, or jump to the beginning, 25%, 50%, 75%
+or a random scene. Closing the window cancels clip preparation. These
+choices affect the preview only. For eligible MKVs,
 **Find replacement** searches Sonarr or Radarr. Suspected descriptive releases
 appear last. Only confirming a release requests a download. For an audio
 finding, History checks the imported file for a standard English track and

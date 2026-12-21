@@ -98,6 +98,7 @@ class Studio:
         # rewriting the reports for the entire library after every decode.
         self.db=w.LAB/'health.sqlite'
         self.checks={}
+        self.previews={}
         # Old indexes lack track data. Mark explicit release names for review
         # until the next scan reads the streams, without opening the NAS at boot.
         self.audio_hints={k for k,m in lab.items.items() if 'audioStatus' not in m and
@@ -358,18 +359,50 @@ class Studio:
             a=self.reserve(wid,m,'health',w.initial()['profiles'][0],0)
             threading.Thread(target=self.check_one,args=(a,m),daemon=True).start()
 
+    def audio_tracks(self,key):
+        # Older indexes and worker health reports only have the file verdict.
+        # Read missing details on demand, outside the queue lock.
+        with self.lab.lock:
+            m=self.lab.items[key]
+            w.check(m['available'] and self.audio_issue(key),'Audio finding no longer active.')
+            if 'audioTracks' in m:return m['audioTracks']
+        try:
+            tracks=w.probe(checked_file(m))[1]['audioTracks']
+            checked_file(m)
+        except (OSError,subprocess.SubprocessError):
+            raise ValueError('Could not read audio tracks. Check the source file.') from None
+        with self.lab.lock:
+            w.check(self.lab.items.get(key) is m,'Library changed. Refresh Library Health.')
+            m['audioTracks']=tracks
+        return tracks
+
     def review(self,b):
         with self.lab.lock:
             key=str(b['health'])
             m=self.lab.items[key]
-            if b['index']=='audio':
-                w.check(self.audio_issue(key) and self.audio_issue(key)!='missing')
-                at=min(37,m['min']*30)
-            else:
+            if b['index']!='audio':
                 windows=self.checks[key]['windows']
                 w.integer(b['index'],0,len(windows)-1)
                 at=windows[b['index']]['start']
-        return playback.review_clip(checked_file(m),at or 0)
+            else:
+                w.check(self.audio_issue(key) not in (None,'missing'))
+                token=b.get('preview')
+                cancel=threading.Event()
+                if token is not None:
+                    w.check(isinstance(token,str) and 1<=len(token)<=64 and token not in self.previews)
+                    self.previews[token]=cancel
+        if b['index']!='audio':return playback.review_clip(checked_file(m),at or 0)
+        try:
+            tracks=self.audio_tracks(key)
+            track=b.get('track',0)
+            w.integer(track,0,len(tracks)-1)
+            duration=m['min']*60
+            start=b.get('start',min(30,int(duration/2)))
+            w.integer(start,0,int(duration))
+            return playback.review_clip(checked_file(m),min(start,max(0,int(duration)-20)),track=track,cancel=cancel)
+        finally:
+            if token is not None:
+                with self.lab.lock:self.previews.pop(token,None)
 
     def validate(self,c):
         w.check(type(c) is dict and c.keys()==DEFAULTS.keys())
@@ -512,7 +545,12 @@ class Studio:
     def request(self,b):
         action=b['action']
         if action=='analytics':return self.analytics()
+        if action=='audioTracks':return dict(tracks=self.audio_tracks(str(b['id'])))
         with self.lab.lock:
+            if action=='cancelReview':
+                event=self.previews.get(b['preview'])
+                if event:event.set()
+                return dict(ok=True)
             if action in ('config','dry','save'):
                 if action!='config':
                     c=b['config']
@@ -559,7 +597,8 @@ class Studio:
                             audioIgnored=len(self.data.get('audioIgnored',{})),
                             unprobed=sum(not self.audio_status(k) for k in keys),
                             remaining=len(self.pending)+len(active),
-                            rows=[dict(id=k,audioIssue=audio.get(k),**checks.get(k,dict(windows=[]))) for k in issues[offset:offset+50]])
+                            rows=[dict(id=k,audioIssue=audio.get(k),tracks=self.lab.items[k].get('audioTracks'),
+                                       **checks.get(k,dict(windows=[]))) for k in issues[offset:offset+50]])
             if action=='compare':self.compare(b)
             elif action=='discard':
                 w.check(not self.bench)

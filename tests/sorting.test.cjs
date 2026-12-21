@@ -372,13 +372,18 @@ test('library health surfaces metadata findings before a playback scan',async()=
  await run(`const healthPanel={isConnected:true}
  catalog[0].path='Episode <Test>.mkv'
  studioAPI=async()=>({active:[],total:1,checked:0,issues:1,remaining:0,audioGuard:true,audioCount:1,
-  rows:[{id:'0',audioIssue:'only',windows:[]}]})
+  rows:[{id:'0',audioIssue:'only',windows:[],tracks:[{language:'eng',codec:'aac',channels:2,default:true,kind:'Descriptive',reason:'Title <Descriptive>'}]}]})
  libraryHealth(healthPanel)`)
  const html=run('healthPanel.innerHTML')
  assert.match(html,/Descriptive audio only/)
  assert.match(html,/Episode &lt;Test&gt;.mkv/)
  assert.match(html,/Find replacement/)
  assert.match(html,/Review audio/)
+ assert.match(html,/1 audio track only/)
+ assert.match(html,/English.*AAC.*2.0 Stereo/)
+ assert.match(html,/Default/)
+ assert.match(html,/Title &lt;Descriptive&gt;/)
+ assert.doesNotMatch(html,/<Descriptive>/)
  assert.match(html,/Ignore audio flag/)
  assert.doesNotMatch(html,/Invalid Date|undefined|00:00:00/)
 })

@@ -1,5 +1,7 @@
 from datetime import datetime
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -150,6 +152,89 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(w.Lab().studio.data['audioGuard'])
         self.assertEqual(len(list(s.matches(self.c))),2)
         self.assertEqual(s.request(dict(action='health',audioOnly=True))['rows'],[])
+
+    def test_audio_track_evidence_and_stream_order(self):
+        tracks=w.playback.audio_tracks([
+            dict(codec_type='video'),
+            dict(codec_type='audio',tags=dict(language='eng',title='Descriptive'),disposition=dict(default=1)),
+            dict(codec_type='subtitle'),
+            dict(codec_type='audio',disposition=dict(visual_impaired=1)),
+            dict(codec_type='audio',tags=dict(handler_name='Director commentary')),
+            dict(codec_type='audio',tags=dict(title='Main',language='fra')),
+            dict(codec_type='audio')])
+        self.assertEqual([t['kind'] for t in tracks],['Descriptive','Descriptive','Commentary','Standard','Unknown'])
+        self.assertIn('No visual impairment flag',tracks[0]['reason'])
+        self.assertIn('Descriptive',tracks[0]['reason'])
+        self.assertTrue(tracks[0]['default'])
+        self.assertIn('flag set',tracks[1]['reason'])
+        self.assertIn('Handler',tracks[2]['reason'])
+
+    def test_audio_preview_bounds_cancellation_and_cache(self):
+        m=self.lab.items['1']
+        m.update(audioStatus='preferred')
+        body=dict(health='1',index='audio',start=1199,track=1,preview='unique')
+        with patch.object(studio,'checked_file',return_value='checked.mkv'), \
+             patch.object(w,'probe',return_value=(1200,dict(audioTracks=[{},{}]))) as probe, \
+             patch.object(w.playback,'review_clip') as clip:
+            def generate(path,start,*,track,cancel):
+                self.assertEqual((path,start,track),('checked.mkv',1180,1))
+                self.s.request(dict(action='cancelReview',preview='other'))
+                self.assertFalse(cancel.is_set())
+                self.s.request(dict(action='cancelReview',preview='unique'))
+                self.assertTrue(cancel.is_set())
+            clip.side_effect=generate
+            self.s.request(dict(action='audioTracks',id='1'))
+            self.assertEqual(len(self.s.request(dict(action='health'))['rows'][0]['tracks']),2)
+            self.s.review(body)
+            for bad in [dict(track=-1),dict(track=2),dict(track=True),dict(start=-1),dict(start='10'),dict(start=1201)]:
+                with self.assertRaises(ValueError):self.s.review({**body,**bad})
+            self.assertFalse(self.s.previews)
+            probe.assert_called_once()
+            clip.assert_called_once()
+            self.s.request(dict(action='ignoreAudio',id='1'))
+            with self.assertRaises(ValueError):self.s.review(body)
+
+    def test_cancel_stops_running_preview_and_releases_slot(self):
+        cancel=studio.threading.Event()
+        def interrupted(timeout):
+            cancel.set()
+            raise subprocess.TimeoutExpired('ffmpeg',timeout)
+        with patch.object(subprocess,'Popen') as launch:
+            proc=launch.return_value.__enter__.return_value
+            proc.poll.return_value=None
+            proc.communicate.side_effect=interrupted
+            with self.assertRaisesRegex(ValueError,'cancelled'):
+                w.playback.review_clip('test.mkv',0,track=1,cancel=cancel)
+            proc.kill.assert_called_once()
+            proc.poll.return_value=proc.returncode=0
+            proc.communicate.side_effect=None
+            proc.communicate.return_value=(b'mdat',None)
+            self.assertEqual(w.playback.review_clip('test.mkv',10),b'mdat')
+            args=launch.call_args.args[0]
+            self.assertIn('0:a:0?',args)
+            self.assertEqual(args[args.index('-ss')+1],'3')
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'Requires FFmpeg')
+    def test_audio_review_plays_selected_stream(self):
+        w.MEDIA.mkdir(exist_ok=True)
+        path=w.MEDIA/'1.mkv'
+        ffmpeg=['ffmpeg','-nostdin','-v','error']
+        subprocess.run(ffmpeg+['-f','lavfi','-i','color=s=160x90:r=8','-f','lavfi','-i','anullsrc',
+            '-f','lavfi','-i','sine=frequency=440','-t','2','-map','0:v','-map','1:a','-map','2:a',
+            '-c:v','ffv1','-c:a','aac','-metadata:s:a:0','language=fra','-metadata:s:a:1','language=eng',
+            '-disposition:a:1','visual_impaired',str(path)],check=True)
+        m=self.lab.items['1']
+        m.update(signature=w.stamp(path),min=2/60,audioStatus='preferred')
+        tracks=self.s.audio_tracks('1')
+        self.assertEqual([t['language'] for t in tracks],['fra','eng'])
+        self.assertEqual(tracks[0]['channels'],2)
+        self.assertEqual(tracks[1]['kind'],'Descriptive')
+        for i in (0,1):
+            clip=self.s.review(dict(health='1',index='audio',track=i,start=0))
+            pcm=subprocess.check_output(ffmpeg+['-i','pipe:0','-map','0:a','-f','u8','-'],input=clip)
+            self.assertEqual(max(pcm)>132,i==1)
+        path.write_bytes(b'changed')
+        with self.assertRaises(ValueError):self.s.review(dict(health='1',index='audio'))
 
     def test_old_index_held_until_probed(self):
         self.lab.items['1'].update(meta=2)

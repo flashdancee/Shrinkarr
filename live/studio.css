@@ -48,3 +48,46 @@
 .audio-flag{display:inline-flex;align-items:center;gap:5px;color:#ffcd72;font-size:13px;font-weight:600}
 .audio-flag.errors,.import-flag+.import-line .import-times .audio-flag.errors{color:#ff8890}
 .st-issue .audio-flag{margin-top:6px}
+
+/* Audio inventory and track previews */
+.st-issue>*{min-width:0}
+.st-tracks{font-size:13px}
+.st-track-scroll{margin-top:7px;overflow-x:auto;border:1px solid var(--line);border-radius:8px}
+.st-tracks :is(th,td){padding:8px 14px;font-size:13px;text-align:left}
+.st-tracks th{border:0;background:#191d28}
+.st-tracks :is(th,td):last-child{width:26%;text-align:left}
+.st-tracks td span{font-size:12px;color:#c3cad8;margin-left:6px;background:#272d3b;border-radius:4px;padding:2px 6px}
+.st-kind{cursor:pointer;color:#b6becd;font-weight:600}
+.st-kind[data-kind=Descriptive]{color:#ff8890}
+.st-kind[data-kind=Commentary]{color:#c7a8ff}
+.st-kind[data-kind=Standard]{color:#60ebba}
+.st-tracks details p{white-space:normal;min-width:155px;max-width:360px}
+dialog.st-review{width:min(780px,95vw)}
+.st-review .row{justify-content:space-between}
+.st-review>p{margin-top:5px}
+.st-choice{margin:14px 0;font-size:14px;overflow-wrap:anywhere}
+.st-choice select{display:block;width:100%;margin-top:5px}
+.st-review [hidden]{display:none}
+.st-player{background:#090b10;display:grid;place-items:center;border-radius:10px;overflow:hidden;aspect-ratio:16/9;max-height:51vh;width:100%}
+.st-player video{width:100%;height:100%;min-height:0;object-fit:contain}
+.st-player [role=status]{text-align:center;padding:12px;color:#d5dae5}
+.st-loading:before{content:'';display:block;margin:0 auto 14px;border:3px solid var(--tint);border-top-color:var(--brand);width:30px;height:30px;border-radius:50%;animation:st-spin .85s linear infinite}
+@keyframes st-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.st-loading:before{animation:none}}
+.st-retry button{display:block;margin:14px auto 0}
+.st-review .st-actions{margin-top:14px;gap:7px}
+.st-review .st-actions button{min-height:34px;padding:0 11px;font-size:13px}
+.st-review button[aria-pressed=true]{background:var(--tint);border-color:var(--brand);color:var(--highlight)}
+.st-review output{margin-left:auto;color:#c3cad8;font-variant-numeric:tabular-nums}
+@media(max-width:760px){
+ dialog.st-review{padding:14px}
+ .st-review output{margin:4px 0;width:100%}
+ .st-tracks thead{display:none}
+ .st-tracks table,.st-tracks tbody{display:block}
+ .st-tracks tr{display:flex;flex-wrap:wrap;align-items:center;padding:10px;gap:5px 12px}
+ .st-tracks tr+tr{border-top:1px solid var(--line)}
+ .st-tracks td,.st-tracks td:last-child{padding:0;width:auto;border:0;white-space:normal}
+ .st-tracks td:first-child{width:100%;font-weight:600}
+ .st-tracks td:first-child:before{content:'Track '}
+ .st-tracks td:last-child{width:100%}
+}

@@ -256,7 +256,7 @@ def probe(path):
     result=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file',
         '-show_entries',
         'format=duration:stream=codec_type,codec_name,profile,height,width,color_transfer,pix_fmt,avg_frame_rate,field_order'
-        ':stream_disposition=attached_pic,timed_thumbnails,still_image,visual_impaired,comment:stream_tags=language,title,handler_name',
+        ',channels,channel_layout:stream_disposition=attached_pic,timed_thumbnails,still_image,visual_impaired,comment,default:stream_tags=language,title,handler_name',
         '-of','json','--',str(path)],capture_output=True,timeout=35,check=True)
     doc=json.loads(result.stdout)
     seconds=float(doc['format']['duration'])
@@ -264,7 +264,16 @@ def probe(path):
     video=next((s for s in streams if s.get('codec_type')=='video' and
                 not any(s.get('disposition',{}).get(k) for k in ('attached_pic','timed_thumbnails','still_image'))),None)
     check(math.isfinite(seconds) and seconds>0 and video,'Unreadable video')
-    return seconds,dict(video,audioStatus=playback.audio_status(streams,Path(path).name))
+    tracks=playback.audio_tracks(streams)
+    return seconds,dict(video,audioStatus=playback.track_status(tracks,Path(path).name),audioTracks=tracks)
+
+
+def audio_fields(video):
+    status=video.get('audioStatus','unknown')
+    fields=dict(audioStatus=status)
+    if status in playback.AUDIO_ISSUES and 'audioTracks' in video:
+        fields['audioTracks']=video['audioTracks']
+    return fields
 
 
 def folder_type(directory,types):
@@ -327,7 +336,7 @@ def media_entry(path,signature,root,media_type='auto'):
     num,den=v.get('avg_frame_rate','0/1').split('/')
     fps=float(num)/max(1,float(den))
     return dict(meta=2,fingerprint=fingerprint,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
-        **classify(path,root,media_type),audioStatus=v.get('audioStatus','unknown'),
+        **classify(path,root,media_type),**audio_fields(v),
         size=signature[2]/1e9,kbps=round(signature[2]*8/seconds/1000),min=seconds/60,
         height=int(v['height']),width=int(v['width']),hdr=v.get('color_transfer') in ('smpte2084','arib-std-b67'),
         codec={'h264':'H.264','hevc':'HEVC'}.get(v['codec_name'],v['codec_name'].upper()))
@@ -739,7 +748,7 @@ class Lab:
                     if not fresh and unchanged and old.get('meta')==2:
                         m={**old,**classify(path,media_root(old),media_type)}
                         if 'audioStatus' not in m:
-                            m['audioStatus']=probe(path)[1]['audioStatus']
+                            m.update(audio_fields(probe(path)[1]))
                             check(sig==stamp(path,root),'File changed during scan.')
                         # Seed pre-1.1 entries once, only while the original stamp still matches.
                         if not m.get('fingerprint'):
@@ -899,7 +908,7 @@ class Lab:
                     overall=self.overall.copy(),lastRun=copy.copy(self.last_run),
                     history=copy.deepcopy(self.history),scanned=self.scanned,errors=self.errors)
                 if catalog!=self.catalog_rev:
-                    result['items']={k:dict({f:v for f,v in m.items() if f not in ('signature','meta','fingerprint','audioStatus')},
+                    result['items']={k:dict({f:v for f,v in m.items() if f not in ('signature','meta','fingerprint','audioStatus','audioTracks')},
                                             audioIssue=self.studio.audio_issue(k))
                                      for k,m in self.items.items()}
             return result
