@@ -237,3 +237,27 @@ class ReplacementTest(unittest.TestCase):
             self.service.verify(self.lab,self.h)
         self.assertFalse(req['result']['identical'])
         self.assertEqual(req['status'],'No errors detected at checked times')
+
+    def test_audio_only_health_finding_and_replacement(self):
+        self.m.update(signature=w.stamp(self.path),available=True,audioStatus='only',size=6e-9,
+                      scope='sample',title='Series',min=30)
+        self.job=self.lab.studio.health_job('1')
+        self.h=self.lab.history[0]
+        self.assertEqual(self.h['playback']['windows'],[])
+        self.responses['release'].insert(0,dict(self.release,title='Series.S02E01.With.Audio.Description',guid='alternate'))
+        choices=self.request('search')['choices']
+        self.assertEqual([c['descriptive'] for c in choices],[False,True])
+        self.assertEqual(self.sent,[])
+        self.request('grab',token=choices[0]['token'],confirm=True)
+        req=self.h['replacement']
+        new=self.path.with_name('new.mkv')
+        new.write_bytes(b'new')
+        with patch.object(r,'imported_file',return_value=(new,'WEB-DL')),patch.object(r.playback,'audio_digest',return_value=None),patch.object(r.playback,'check_windows') as check:
+            for status,expected in [('only','Descriptive audio only'),('unknown','Audio type unconfirmed'),('standard','Standard English audio detected')]:
+                req.pop('result',None)
+                with patch.object(w,'probe',return_value=(30,dict(audioStatus=status))):
+                    self.service.verify(self.lab,self.h)
+                self.assertEqual(req['status'],expected)
+                self.assertEqual(req['result']['incomplete'],status=='unknown')
+            check.assert_not_called()
+        self.assertEqual(len(self.sent),1)

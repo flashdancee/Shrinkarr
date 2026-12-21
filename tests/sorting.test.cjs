@@ -349,3 +349,36 @@ test('overall and last run use independent totals after history is cleared',()=>
  historyStats()`)
  assert.match(html,/Overall.*1.08 TB.*90.0%.*Last completed run.*00:01:00 elapsed.*8.00 GB.*80.0%.*00:02:00/s)
 })
+
+test('descriptive audio review needs no synthetic error timestamp',()=>{
+ const run=load()
+ run(`const r={status:'Checked',service:'Sonarr',title:'Test',result:{audioStatus:'only',file:'new.mkv',windows:[]}}
+ const h={job:'job',id:0,healthReview:true,audioIssue:'only',playback:{windows:[]},detail:'old.mkv',replacement:r}`)
+ const view=()=>run("playbackWarning(h,'full')")
+ assert.match(view(),/import-review errors/)
+ assert.match(view(),/Descriptive audio only/)
+ assert.doesNotMatch(view(),/Time unavailable|00:00:00/)
+ run("r.result.audioStatus='unknown'; r.result.incomplete=true")
+ assert.match(view(),/Audio type unconfirmed/)
+ run("r.result.audioStatus='standard'; r.result.incomplete=false")
+ assert.match(view(),/import-review clean/)
+ assert.match(view(),/Standard English audio detected/)
+ assert.match(view(),/Compare audio/)
+})
+
+test('library health surfaces metadata findings before a playback scan',async()=>{
+ const run=load()
+ run(fs.readFileSync(path.join(__dirname,'../live/studio.js'),'utf8'))
+ await run(`const healthPanel={isConnected:true}
+ catalog[0].path='Episode <Test>.mkv'
+ studioAPI=async()=>({active:[],total:1,checked:0,issues:1,remaining:0,audioGuard:true,audioCount:1,
+  rows:[{id:'0',audioIssue:'only',windows:[]}]})
+ libraryHealth(healthPanel)`)
+ const html=run('healthPanel.innerHTML')
+ assert.match(html,/Descriptive audio only/)
+ assert.match(html,/Episode &lt;Test&gt;.mkv/)
+ assert.match(html,/Find replacement/)
+ assert.match(html,/Review audio/)
+ assert.match(html,/Ignore audio flag/)
+ assert.doesNotMatch(html,/Invalid Date|undefined|00:00:00/)
+})

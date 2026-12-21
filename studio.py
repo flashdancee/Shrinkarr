@@ -98,6 +98,10 @@ class Studio:
         # rewriting the reports for the entire library after every decode.
         self.db=w.LAB/'health.sqlite'
         self.checks={}
+        # Old indexes lack track data. Mark explicit release names for review
+        # until the next scan reads the streams, without opening the NAS at boot.
+        self.audio_hints={k for k,m in lab.items.items() if 'audioStatus' not in m and
+                          playback.description_hint(Path(m['path']).name)}
         if self.db.exists() and self.db.stat().st_size:
             with closing(sqlite3.connect(self.db)) as db:
                 self.checks={k:json.loads(v) for k,v in db.execute('SELECT id, report FROM checks')}
@@ -302,6 +306,9 @@ class Studio:
                 w.check(out.stat().st_size<32768)
                 report=json.loads(out.read_text())
                 result.update(windows=validate_report(report),truncated=bool(report.get('truncated')))
+                status=report.get('audioStatus')
+                if status in (*playback.AUDIO_ISSUES,'standard','unknown'):
+                    result['audioStatus']=status
         except Exception:
             result['error']='Check incomplete. Verify access or rescan the file.'
         with self.lab.lock:
@@ -309,7 +316,11 @@ class Studio:
             if a['cancelled'] or a.get('lost'):
                 if self.scanning:self.pending.appendleft(key)
             else:
+                before=self.audio_issue(key)
                 self.checks[key]=result
+                if before!=self.audio_issue(key):
+                    self.lab.catalog_rev=secrets.token_hex(8)
+                    self.lab.rev=secrets.token_hex(8)
                 try:
                     with closing(sqlite3.connect(self.db,timeout=1)) as db, db:
                         db.execute('CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, report TEXT NOT NULL)')
@@ -323,7 +334,8 @@ class Studio:
         storage=self.lab.storage_roots()
         self.pending=deque(k for k,m in self.lab.items.items() if m['available'] and
                            not any(w.media_path(m).is_relative_to(p) for p in storage) and
-                           (full or k not in self.checks or self.checks[k].get('error')))
+                           (full or k not in self.checks or self.checks[k].get('error') or
+                            m.get('meta')==2 and not self.audio_status(k)))
         self.scanning=bool(self.pending)
 
     def dispatch(self):
@@ -348,10 +360,15 @@ class Studio:
 
     def review(self,b):
         with self.lab.lock:
-            m=self.lab.items[str(b['health'])]
-            windows=self.checks[str(m['id'])]['windows']
-            w.integer(b['index'],0,len(windows)-1)
-            at=windows[b['index']]['start']
+            key=str(b['health'])
+            m=self.lab.items[key]
+            if b['index']=='audio':
+                w.check(self.audio_issue(key) and self.audio_issue(key)!='missing')
+                at=min(37,m['min']*30)
+            else:
+                windows=self.checks[key]['windows']
+                w.integer(b['index'],0,len(windows)-1)
+                at=windows[b['index']]['start']
         return playback.review_clip(checked_file(m),at or 0)
 
     def validate(self,c):
@@ -384,6 +401,9 @@ class Studio:
         cutoff=(time.time()-c['age']*3600)*1e9
         storage=lab.storage_roots()
         for key,m in lab.items.items():
+            if self.audio_issue(key) or (self.data.get('audioGuard',True) and m.get('meta')==2 and
+                                         not self.audio_status(key) and key not in self.data.get('audioIgnored',{})):
+                continue
             if (not m['available'] or m['id'] in skip or m['kbps']<c['bitrate'] or
                 m['signature'][3]>cutoff or c['kind'] not in ('All',m['type']) or
                 not w.media_path(m).is_relative_to(c['folder']) or
@@ -460,16 +480,31 @@ class Studio:
                     self.data['status']=str(e) if isinstance(e,ValueError) else 'Scheduled task failed. Check folders and profiles.'
                     self.lab.events.emit('Warning','Queue',self.data['status'],throttle=True)
 
+    def audio_status(self,key):
+        return self.lab.items[key].get('audioStatus') or self.checks.get(key,{}).get('audioStatus')
+
+    def audio_issue(self,key):
+        if not self.data.get('audioGuard',True) or key in self.data.get('audioIgnored',{}):return None
+        status=self.audio_status(key)
+        if status in playback.AUDIO_ISSUES:return status
+        if not status and key in self.audio_hints:return 'possible'
+        return None
+
     def health_job(self,key):
         m=self.lab.items[key]
         checked_file(m)
-        report=self.checks[key]
-        w.check(report['windows'],'No playback issue to review.')
+        report=self.checks.get(key,dict(at=int(time.time()*1000),worker='Library scan',windows=[]))
+        audio=self.audio_issue(key)
+        w.check(report['windows'] or audio,'No playback issue to review.')
         for h in self.lab.history:
-            if h.get('healthReview') and h['id']==m['id']:return h['job']
+            if h.get('healthReview') and h['id']==m['id']:
+                if not h.get('replacement'):
+                    h.update(audioIssue=audio,playback=dict(windows=report['windows']))
+                    self.lab.save()
+                return h['job']
         h=dict(healthReview=True,job=secrets.token_hex(8),id=m['id'],at=report['at'],status='Health review',
                detail=str(w.media_path(m)),profile=w.plan(self.lab.settings,m)[1],machine=report['worker'],
-               playback=dict(windows=report['windows']),log=[],rounds=[],duration=0,out=m['size'])
+               audioIssue=audio,playback=dict(windows=report['windows']),log=[],rounds=[],duration=0,out=m['size'])
         self.lab.history.insert(0,h)
         self.lab.save()
         return h['job']
@@ -490,6 +525,19 @@ class Studio:
                     self.save()
                 return dict(config=self.data['config'],status=self.data.get('status','No scheduled runs yet.'))
             if action=='healthJob':return dict(job=self.health_job(str(b['id'])))
+            if action in ('audioGuard','ignoreAudio','restoreAudio'):
+                if action=='audioGuard':
+                    w.check(type(b['enabled']) is bool)
+                    self.data['audioGuard']=b['enabled']
+                elif action=='ignoreAudio':
+                    key=str(b['id'])
+                    w.check(self.audio_issue(key),'Warning no longer active.')
+                    self.data.setdefault('audioIgnored',{})[key]=True
+                else:self.data.pop('audioIgnored',None)
+                self.save()
+                self.lab.catalog_rev=secrets.token_hex(8)
+                self.lab.rev=secrets.token_hex(8)
+                return dict(ok=True)
             if action in ('check','cancel','health'):
                 if action=='check':self.health(b.get('full') is True)
                 if action=='cancel':
@@ -500,12 +548,18 @@ class Studio:
                 checks=self.checks
                 keys=[k for k,m in self.lab.items.items() if m['available']]
                 done=[k for k in keys if k in checks]
-                issues=[k for k in done if checks[k].get('error') or checks[k]['windows']]
+                audio={k:s for k in keys if (s:=self.audio_issue(k))}
+                issues=list(audio)+[k for k in done if k not in audio and (checks[k].get('error') or checks[k]['windows'])]
+                if b.get('audioOnly'):issues=list(audio)
                 offset=b.get('offset',0)
                 w.integer(offset,0,10**8)
                 active=[dict(worker=a['machine'],id=a['id']) for a in self.active.values() if a['task']=='health']
                 return dict(running=self.scanning,total=len(keys),checked=len(done),issues=len(issues),active=active,
-                            remaining=len(self.pending)+len(active),rows=[dict(id=k,**checks[k]) for k in issues[offset:offset+50]])
+                            audioGuard=self.data.get('audioGuard',True),audioCount=len(audio),
+                            audioIgnored=len(self.data.get('audioIgnored',{})),
+                            unprobed=sum(not self.audio_status(k) for k in keys),
+                            remaining=len(self.pending)+len(active),
+                            rows=[dict(id=k,audioIssue=audio.get(k),**checks.get(k,dict(windows=[]))) for k in issues[offset:offset+50]])
             if action=='compare':self.compare(b)
             elif action=='discard':
                 w.check(not self.bench)
@@ -517,5 +571,7 @@ class Studio:
 
 if __name__=='__main__':
     path=Path(sys.argv[1])
-    report=playback.locate(path,{'audio','video'},w.probe(path)[0])
+    seconds,video=w.probe(path)
+    report=playback.locate(path,{'audio','video'},seconds)
+    report['audioStatus']=video['audioStatus']
     with open('result.mkv','x') as f:json.dump(report,f)

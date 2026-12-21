@@ -254,13 +254,17 @@ def stamp(path,root=None,*,storage=False):
 
 def probe(path):
     result=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file',
-        '-select_streams','V:0','-show_entries',
-        'format=duration:stream=codec_name,profile,height,width,color_transfer,pix_fmt,avg_frame_rate,field_order',
+        '-show_entries',
+        'format=duration:stream=codec_type,codec_name,profile,height,width,color_transfer,pix_fmt,avg_frame_rate,field_order'
+        ':stream_disposition=attached_pic,timed_thumbnails,still_image,visual_impaired,comment:stream_tags=language,title,handler_name',
         '-of','json','--',str(path)],capture_output=True,timeout=35,check=True)
     doc=json.loads(result.stdout)
     seconds=float(doc['format']['duration'])
-    check(math.isfinite(seconds) and seconds>0 and doc.get('streams'),'Unreadable video')
-    return seconds,doc['streams'][0]
+    streams=doc.get('streams',[])
+    video=next((s for s in streams if s.get('codec_type')=='video' and
+                not any(s.get('disposition',{}).get(k) for k in ('attached_pic','timed_thumbnails','still_image'))),None)
+    check(math.isfinite(seconds) and seconds>0 and video,'Unreadable video')
+    return seconds,dict(video,audioStatus=playback.audio_status(streams,Path(path).name))
 
 
 def folder_type(directory,types):
@@ -323,7 +327,7 @@ def media_entry(path,signature,root,media_type='auto'):
     num,den=v.get('avg_frame_rate','0/1').split('/')
     fps=float(num)/max(1,float(den))
     return dict(meta=2,fingerprint=fingerprint,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
-        **classify(path,root,media_type),
+        **classify(path,root,media_type),audioStatus=v.get('audioStatus','unknown'),
         size=signature[2]/1e9,kbps=round(signature[2]*8/seconds/1000),min=seconds/60,
         height=int(v['height']),width=int(v['width']),hdr=v.get('color_transfer') in ('smpte2084','arib-std-b67'),
         codec={'h264':'H.264','hevc':'HEVC'}.get(v['codec_name'],v['codec_name'].upper()))
@@ -734,6 +738,9 @@ class Lab:
                     unchanged=old and old.get('signature')==sig
                     if not fresh and unchanged and old.get('meta')==2:
                         m={**old,**classify(path,media_root(old),media_type)}
+                        if 'audioStatus' not in m:
+                            m['audioStatus']=probe(path)[1]['audioStatus']
+                            check(sig==stamp(path,root),'File changed during scan.')
                         # Seed pre-1.1 entries once, only while the original stamp still matches.
                         if not m.get('fingerprint'):
                             m['fingerprint']=delivery.media_fingerprint(path,sig[2])
@@ -892,7 +899,8 @@ class Lab:
                     overall=self.overall.copy(),lastRun=copy.copy(self.last_run),
                     history=copy.deepcopy(self.history),scanned=self.scanned,errors=self.errors)
                 if catalog!=self.catalog_rev:
-                    result['items']={k:{f:v for f,v in m.items() if f not in ('signature','meta','fingerprint')}
+                    result['items']={k:dict({f:v for f,v in m.items() if f not in ('signature','meta','fingerprint','audioStatus')},
+                                            audioIssue=self.studio.audio_issue(k))
                                      for k,m in self.items.items()}
             return result
 
@@ -1158,8 +1166,11 @@ class Lab:
             check(h and (h['status']=='Completed' or h.get('healthReview') and h.get('replacement',{}).get('result')))
             report=body['report']
             index=body['index']
-            check(report in ('playback','originalCheck') and type(index) is int and 0<=index<32)
-            seconds=h[report]['windows'][index]['start']
+            if report=='audioIssue' and h.get('audioIssue') and h.get('healthReview') and index==0:
+                seconds=min(37,self.items[str(h['id'])]['min']*30)
+            else:
+                check(report in ('playback','originalCheck') and type(index) is int and 0<=index<34)
+                seconds=h[report]['windows'][index]['start']
             check(type(seconds) in (int,float) and seconds>=0)
             m=self.items[str(h['id'])]
             output=h['detail'].rsplit(' · Original archived at ',1)[0]

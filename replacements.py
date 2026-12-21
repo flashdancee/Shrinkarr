@@ -238,7 +238,7 @@ class Replacements:
         from worker import media_path,media_root,stamp
         with lab.lock:
             h=next((x for x in lab.history if x['job']==b['job']),None)
-            require(h and h.get('playback',{}).get('windows') and (h.get('healthReview') or
+            require(h and (h.get('playback',{}).get('windows') or h.get('healthReview') and h.get('audioIssue')) and (h.get('healthReview') or
                     h['status']=='Completed' and ' · Original archived at ' in h['detail']),'Select a completed replacement with playback warnings.')
             previous=h.get('replacement')
             if b['action']=='recheck':
@@ -291,14 +291,16 @@ class Replacements:
                 avoid.add(normalized(past['title']))
             def rank(r):
                 new=source_kind(r['title'],r)
-                return (source_rank(source,new),0 if source=='HDTV' and new=='WEB-DL' else 1,r.get('releaseWeight',0))
+                return (playback.description_hint(r['title']),source_rank(source,new),
+                        0 if source=='HDTV' and new=='WEB-DL' else 1,r.get('releaseWeight',0))
             for r in sorted(rows,key=rank):
                 if normalized(r['title']) in avoid: continue
                 if not eligible(r,manager_id,f,episode,path): continue
                 token=secrets.token_hex(16)
                 payload=dict(query,guid=r['guid'],indexerId=r['indexerId'])
                 self.offers[token]=(time.monotonic()+300,h['job'],identity,payload,r['title'])
-                choices.append(dict(source=source_kind(r['title'],r),diverse=rank(r)[0]==0,token=token,title=r['title'],size=r.get('size',0),
+                hint,priority,*_=rank(r)
+                choices.append(dict(source=source_kind(r['title'],r),diverse=priority==0,descriptive=hint,token=token,title=r['title'],size=r.get('size',0),
                                 quality=r['quality']['quality']['name'],equivalent=bool(r.get('rejections'))))
                 if len(choices)==10: break
             return dict(source=source,service=name,title=title,choices=choices,backup=str(backup),size=signature[2])
@@ -346,7 +348,7 @@ class Replacements:
             self.wake.wait(60)
 
     def verify(self,lab,h):
-        from worker import media_root,media_path,stamp
+        from worker import media_root,media_path,stamp,probe
         request=h['replacement']
         prior_result=request.get('result')
         def update(status,result=None,filename=None):
@@ -355,7 +357,7 @@ class Replacements:
                     return
                 if result is not None:
                     request['result']=result
-                    issue=result['identical'] or any(w['kinds'] for w in result['windows'])
+                    issue=result['identical'] or result.get('audioStatus') in playback.AUDIO_ISSUES or any(w['kinds'] for w in result['windows'])
                     lab.events.emit('Warning' if issue or result['incomplete'] else 'Info','Queue',
                                     f"Replacement · {status} · {request['title']}"[:210])
                 elif status==request['status'] and filename==request.get('importedFile'): return
@@ -363,10 +365,24 @@ class Replacements:
                 else: request.pop('importedFile',None)
                 request['status']=status
                 lab.save()
+        def inspect(path):
+            # A metadata finding has no corruption timestamp. Check the
+            # imported tracks independently of any actual decoder warnings.
+            audio=None
+            audio_review=h.get('audioIssue') or (prior_result or {}).get('audioStatus')
+            if audio_review or not prior_result and lab.studio.data.get('audioGuard',True):
+                try:status=probe(path)[1]['audioStatus']
+                except (ValueError,KeyError,OSError,subprocess.SubprocessError):status='unknown'
+                if audio_review or status in playback.AUDIO_ISSUES:audio=status
+            windows,partial=playback.check_windows(path,h) if h['playback']['windows'] else ([],False)
+            return dict(windows=windows,incomplete=partial or audio in ('possible','unknown','preferred'),audioStatus=audio)
         def finish(result):
             issue=any(w['kinds'] for w in result['windows'])
-            status=('Playback errors detected' if issue else 'Check incomplete' if result['incomplete'] else
-                    'Identical audio' if result['identical'] else 'No errors detected at checked times')
+            problem={'only':'Descriptive audio only','missing':'No audio track','preferred':'No standard English audio detected',
+                     'possible':'Possible descriptive audio','unknown':'Audio type unconfirmed'}.get(result.get('audioStatus'))
+            status=('Playback errors detected' if issue else problem or ('Check incomplete' if result['incomplete'] else
+                    'Identical audio' if result['identical'] else 'Standard English audio detected' if result.get('audioStatus')=='standard'
+                    else 'No errors detected at checked times'))
             update(status,result)
         try:
             if prior_result:
@@ -377,9 +393,9 @@ class Replacements:
                     media=media_root(m)
                 before=stamp(path,media)
                 require(before[:4]==prior_result['signature'],'Import changed.')
-                windows,partial=playback.check_windows(path,h)
+                checks=inspect(path)
                 require(before==stamp(path,media),'Import changed.')
-                return finish(dict(prior_result,windows=windows,incomplete=partial))
+                return finish(dict(prior_result,**checks))
             with lab.lock:
                 config=self.config.get(request['service'])
                 if not config: return update('Connection required')
@@ -393,7 +409,7 @@ class Replacements:
             path,source=found
             before=stamp(path,media_root(m))
             update('Verifying',filename=path.name)
-            windows,partial=playback.check_windows(path,h)
+            checks=inspect(path)
             def digest(file):
                 try: return playback.audio_digest(file)
                 except (OSError,subprocess.TimeoutExpired): return None
@@ -407,7 +423,7 @@ class Replacements:
             require(before==stamp(path,media_root(m)),'Import changed.')
             same=bool(new and prior and new==prior)
             finish(dict(file=path.name,signature=before[:4],source=source,originalHash=prior,
-                              importedHash=new,identical=same,windows=windows,incomplete=partial))
+                        importedHash=new,identical=same,**checks))
         except (Problem,OSError,http.client.HTTPException,ValueError,TypeError,AttributeError,
                 KeyError,RuntimeError,subprocess.SubprocessError):
             update('Recheck failed' if prior_result else 'Retrying import check')

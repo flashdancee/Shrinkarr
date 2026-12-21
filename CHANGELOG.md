@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## v1.1.2 — 2026-12-21
+
+### Added
+
+- Library and Library Health flag descriptive-only audio, missing audio and ambiguous release names. Review the audio, ignore a finding or choose a replacement for eligible MKV files.
+- Automation skips flagged files and older entries awaiting a track check by default. The first rescan reads missing audio metadata and can take longer.
+- Sonarr and Radarr searches mark possible descriptive releases and list them last. History checks the imported audio tracks after a replacement.
+- Container tests verify that track titles, language and the visual impairment flag survive passthrough and AAC conversion.
+
 ## v1.1.1 — 2026-12-19
 
 ### Fixed

@@ -112,3 +112,47 @@ class StudioTests(unittest.TestCase):
         self.assertAlmostEqual(report['groups']['title'][0][1]['gb'],.8)
         backup.unlink()
         self.assertAlmostEqual(restored.analytics()['net'],.8)
+
+    def test_audio_metadata_distinguishes_multiple_languages_and_descriptive_only(self):
+        def track(label='',lang='eng',**flags):
+            return dict(codec_type='audio',tags=dict(title=label,language=lang),disposition=flags)
+        ad=track(visual_impaired=1)
+        for tracks,filename,expected in [
+            ([ad],'episode','only'),([track('Descriptive')],'episode','only'),
+            ([track('English (AD)'),track('Audio Description')],'episode','only'),
+            ([track('Described Video'),track('French','fra')],'episode','preferred'),
+            ([ad,track('Director commentary')],'episode','preferred'),
+            ([ad,track()],'With.Audio.Description','standard'),
+            ([track(),track('Descriptive','fra')],'episode','standard'),
+            ([track()],'Episode_with.Audio-Description','possible'),
+            ([track()],'2000 AD','standard'),([track(lang='und')],'episode','unknown'),
+            ([track(hearing_impaired=1)],'episode','standard'),
+            ([dict(codec_type='subtitle',disposition=dict(visual_impaired=1))],'episode','missing')]:
+            with self.subTest(tracks=tracks,filename=filename):
+                self.assertEqual(w.playback.audio_status(tracks,filename),expected)
+
+    def test_audio_flags_hold_automation_and_preserve_decoder_warnings(self):
+        s=self.s
+        self.lab.items['1'].update(audioStatus='only')
+        self.lab.items['2'].update(audioStatus='standard')
+        self.assertEqual([row['id'] for row in s.matches(self.c)],[2])
+        report=s.request(dict(action='health'))
+        self.assertEqual(report['audioCount'],1)
+        self.assertEqual(report['checked'],0)
+        self.assertEqual(report['rows'][0]['audioIssue'],'only')
+        s.checks['1']=dict(windows=[dict(start=10,end=10,kind='video')])
+        s.request(dict(action='ignoreAudio',id=1))
+        self.assertEqual(len(list(s.matches(self.c))),2)
+        self.assertEqual(s.request(dict(action='health'))['issues'],1)
+        s.request(dict(action='restoreAudio'))
+        self.assertEqual(s.audio_issue('1'),'only')
+        s.request(dict(action='audioGuard',enabled=False))
+        self.assertFalse(w.Lab().studio.data['audioGuard'])
+        self.assertEqual(len(list(s.matches(self.c))),2)
+        self.assertEqual(s.request(dict(action='health',audioOnly=True))['rows'],[])
+
+    def test_old_index_held_until_probed(self):
+        self.lab.items['1'].update(meta=2)
+        self.assertEqual(len(list(self.s.matches(self.c))),1)
+        self.s.checks['1']=dict(audioStatus='standard',windows=[])
+        self.assertEqual(len(list(self.s.matches(self.c))),2)

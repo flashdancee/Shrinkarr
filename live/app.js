@@ -796,7 +796,7 @@ function bitrateCell(kbps,peak=false){
 }
 function episodeRow(m,child){
  const label=child?`<span class="episode-name">${m.subtitle}</span>`:media(m)
- return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${m.title} ${m.subtitle}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}${m.reviewSource?'<span class="badge b2">Check source</span>':''}</div></td>
+ return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${m.title} ${m.subtitle}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}${audioBadge(m.audioIssue)}${m.reviewSource?'<span class="badge b2">Check source</span>':''}</div></td>
  ${sourceCell(m)}<td>${size(m.size)}</td>${bitrateCell(m.kbps)}
  <td>${savingText(m)}</td><td>${badge(profileId(m.id))}</td>
  <td>${tool('edit','Title settings for '+m.title+' '+m.subtitle,'edit',m.id,'plain')}</td></tr>`
@@ -806,7 +806,7 @@ function groupRow(g){
  const m=g.files[0],s=g.source,open=isOpen(g)
  const count=g.files.length,n=g.files.reduce((v,f)=>v+selected.has(f.id),0)
  const idx=Math.min(episodePage.get(g.id)||0,Math.ceil(count/EPISODES)-1)
- const sub=count+(count===1?' episode':' episodes')+(g.files.some(f=>f.reviewSource)?' · Check source':'')+(n?' · '+n+' selected':'')
+ const sub=count+(count===1?' episode':' episodes')+(g.files.some(f=>f.audioIssue)?' · Review audio':'')+(g.files.some(f=>f.reviewSource)?' · Check source':'')+(n?' · '+n+' selected':'')
  const header=`<tr class="series-row" data-group="${g.id}"><td><div class="row">
  <input type="checkbox" data-series="${g.id}" aria-label="Select ${count} matching episodes of ${m.title}" ${n===count?'checked':n?'data-partial':''}>
  <button type="button" class="bare series-toggle" data-action="expand" data-id="${g.id}" aria-expanded="${open}" aria-label="${open?'Collapse':'Expand'} ${m.title}">
@@ -1032,7 +1032,11 @@ function logsPage(){
  <pre>${escapeText(devices)}</pre></details>`
 }
 let warningsOnly=false,clearedOnly=false
-const hasWarning=h=>!!h?.playback?.windows?.length
+const audioLabels={only:'Descriptive audio only',preferred:'English audio is descriptive only',possible:'Possible descriptive audio',missing:'No audio track',unknown:'Audio type unconfirmed',standard:'Standard English audio detected'}
+const audioSeverity=s=>['only','missing'].includes(s)?'errors':s==='standard'?'clean':'partial'
+const audioReason={only:'All audio tracks are marked as descriptive.',preferred:'English narration is present. No standard English track was identified.',possible:'The filename suggests audio description. Listen to confirm.',missing:'No audio stream was found.'}
+const audioBadge=s=>s&&audioLabels[s]?`<span class="audio-flag ${audioSeverity(s)}">${icon('alert',15)} ${audioLabels[s]}</span>`:''
+const hasWarning=h=>!!(h?.audioIssue||h?.playback?.windows?.length)
 function warningTime(seconds){
  const ms=Math.round(seconds*1000)
  return clock(ms/1000)+(ms%1000?'.'+String(ms%1000).padStart(3,'0'):'')
@@ -1045,7 +1049,7 @@ async function reviewClips(key){
  const imported=state.history?.find(h=>h.job===job)?.replacement?.result
  const copies=['original',imported?'replacement':'encoded']
  panel.innerHTML=`<div class="row"><h2>Review playback · ≈ ${warningTime(time)}</h2><button type="button">Close</button></div>
- <p>Both clips start at ${warningTime(start)}. Check playback ${time-start<1?'in the first second':'about '+Math.round(time-start)+' seconds in'}. Browser previews may mask decoding errors.</p>
+ <p>Both clips start at ${warningTime(start)}. ${report==='audioIssue'?'Listen for narration on the first audio track.':'Check playback '+(time-start<1?'in the first second':'about '+Math.round(time-start)+' seconds in')+'. Browser previews may mask decoding errors.'}</p>
  <div class="clip-pair">${copies.map((copy,i)=>`<section><strong>${i?(imported?'Imported replacement':'Encoded version'):'Archived original'}</strong>
  <p role="status">${i?'Waiting for original…':'Preparing clip…'}</p><video hidden playsinline controls></video></section>`).join('')}</div>`
  document.body.append(panel)
@@ -1086,7 +1090,7 @@ async function reviewClips(key){
  }
 }
 function playbackTimes(report,limit,job,source='playback'){
- const labels={audio:'Audio decode',video:'Video decode',timing:'Timing',media:'Media damage'}
+ const labels={audio:'Audio decode',video:'Video decode',timing:'Timing',media:'Media damage','short video':'Short video','no audio':'No audio'}
  const windows=report.windows
  const chips=windows.slice(0,limit).map((w,i)=>{
   const range=w.start==null?'Time unavailable':'≈ '+clock(w.start)+(w.end>w.start?'–'+clock(Math.ceil(w.end)):'')
@@ -1104,15 +1108,18 @@ function replacementState(r){
   return ['partial','alert',r.status]
  }
  if(v.windows.some(w=>w.kinds.length))return ['errors','alert','Playback errors detected']
- if(v.incomplete||!v.windows.length||v.windows.some(w=>!w.covered))return ['partial','alert','Playback check incomplete']
+ if(v.audioStatus&&v.audioStatus!=='standard')return [audioSeverity(v.audioStatus),'alert',audioLabels[v.audioStatus]]
+ if(v.incomplete||(!v.audioStatus&&!v.windows.length)||v.windows.some(w=>!w.covered))return ['partial','alert','Playback check incomplete']
  if(v.identical)return ['partial','alert','Identical audio · review playback']
+ if(v.audioStatus==='standard')return ['clean','check',audioLabels.standard]
  return ['clean','check','No errors detected at the checked '+(v.windows.length===1?'time':'times')]
 }
 function partialCheckHint(h){
  const r=h.replacement,v=r.result
  if(!v)return 'Check the connection and download status in '+r.service+' before retrying.'
  if(r.status==='Recheck failed')return 'Could not verify the same file. The previous results are shown. Check that the import is still available and unchanged.'
- if(!v.incomplete&&v.windows.length&&v.windows.every(w=>w.covered))return 'The audio matches the original. Listen for the same glitch before deleting backups.'
+ if(v.audioStatus&&v.audioStatus!=='standard')return 'Check the English audio in the imported file. Track labels may be missing or ambiguous.'
+ if(!v.incomplete&&(v.windows.length||v.audioStatus)&&v.windows.every(w=>w.covered))return 'The audio matches the original. Listen for the same glitch before deleting backups.'
  if(h.playback.truncated||h.originalCheck?.truncated)return 'The warning list was truncated. Some locations could not be checked.'
  if(h.originalCheck?.failed)return 'The archived original could not be checked. Retry Check original under Files and safety copies.'
  if(!v.windows.length&&!h.originalCheck?.windows?.some(w=>Number.isFinite(w.start)))return 'No warning timestamp was available for a spot check. Review the original to locate the glitch.'
@@ -1131,18 +1138,19 @@ function replacementStatus(h,full,index){
  const filename=v?.file||r.importedFile
  const ranges=w=>w.start==null?'Time unavailable':warningTime(w.start)+(w.end>w.start?'–'+warningTime(w.end):'')
  const original=h.originalCheck?.windows?.length?h.originalCheck:h.playback
- const warnings=original.windows.map(w=>`<span>${escapeText(w.kind)} warning · ${ranges(w)}</span>`).join('')
+ const warnings=audioBadge(h.audioIssue)+original.windows.map(w=>`<span>${escapeText(w.kind)} warning · ${ranges(w)}</span>`).join('')
  const checks=mode==='checking'?'<span>Verifying…</span>':v?.windows.map(w=>{
   const text=w.kinds.length?escapeText(w.kinds.join(', '))+' warning':!w.covered?'Unverified':v.incomplete?'No errors here':'Passed'
   return `<span class="${w.kinds.length?'errors':w.covered&&!v.incomplete?'clean':'partial'}">${text} · ${ranges(w)}</span>`
  }).join('')
+ const audioCheck=mode!=='checking'&&v?.audioStatus?`<span class="${audioSeverity(v.audioStatus)}">${audioLabels[v.audioStatus]}</span>`:''
  const hash=!v?(mode==='checking'?'Comparing audio tracks…':'Waiting for file'):
   !v.originalHash||!v.importedHash?'Fingerprint unavailable':v.identical?'Identical compressed audio':'Audio bytes differ'
  const hints={
   waiting:'Checking for an import every minute for up to 24 hours. See '+r.service+' Activity for download progress.',
-  checking:v?'Checking the flagged intervals again using the same imported file.':'Checking the flagged intervals and comparing the full audio tracks.',
+  checking:h.audioIssue?'Checking imported audio tracks and any flagged playback intervals.':v?'Checking the flagged intervals again using the same imported file.':'Checking the flagged intervals and comparing the full audio tracks.',
   errors:'Try another source and review playback. Keep the safety copies until you verify the new file.',
-  clean:'Only the flagged intervals were checked. Listen to both clips before deleting backups.',
+  clean:h.audioIssue?'The import has an English track without descriptive or commentary labels. Listen before deleting the safety copy.':'Only the flagged intervals were checked. Listen to both clips before deleting backups.',
   partial:mode==='partial'?partialCheckHint(h):''
  }
  const compare=[]
@@ -1154,14 +1162,18 @@ function replacementStatus(h,full,index){
    compare.push(button('reviewClips','Compare at '+warningTime(w.start),'play',mode!=='errors'&&compare.length===0?'primary':'',h.job+'/'+source+'/'+i+'/'+w.start))
   })
  }
+ if(h.audioIssue&&v&&!compare.length&&h.audioIssue!=='missing'&&v.audioStatus!=='missing'){
+  const at=Math.min(37,catalog[h.id].min*30)
+  compare.push(button('reviewClips','Compare audio','play',mode==='clean'?'primary':'',h.job+'/audioIssue/0/'+at))
+ }
  const recheck=v?.incomplete&&mode!=='checking'&&state.checkingPlayback!==h.job?button('recheckImport','Recheck replacement','scan','',h.job):''
  const retry=mode==='checking'?'':v?button('replacement','Try another release','search',mode==='errors'||!compare.length?'primary':'',h.job):
   button('verifyImport','Check import now','scan','',h.job)
  return `<section class="import-review ${mode}">
  <div class="import-flag"><span>${icon(symbol,22)}</span><div><b>Replacement check · ${escapeText(r.service)}</b><h3>${escapeText(label)}</h3></div></div>
- <div class="import-line"><div>Archived original<code>${escapeText(archive.split('/').pop())}</code></div><div class="import-times">${warnings}</div></div>
+ <div class="import-line"><div>${h.healthReview?'Original file':'Archived original'}<code>${escapeText(archive.split('/').pop())}</code></div><div class="import-times">${warnings}</div></div>
  <div class="import-line"><div>${filename?'Imported replacement':'Requested release'}<code>${escapeText(filename||r.title)}</code></div>
- <div class="import-times">${checks||`<span>${v?'Time unavailable':mode==='checking'?'Verifying…':mode==='waiting'?'Import pending':'Check required'}</span>`}</div></div>
+ <div class="import-times">${(audioCheck+(checks||''))||`<span>${v?'Time unavailable':mode==='waiting'?'Import pending':'Check required'}</span>`}</div></div>
  <div class="import-line"><span>Audio fingerprint</span>${v?`<details><summary>${hash}</summary>First audio track · SHA-256
  <code>Original · ${escapeText(v.originalHash||'Unavailable')}</code><code>Replacement · ${escapeText(v.importedHash||'Unavailable')}</code></details>`:`<span>${hash}</span>`}</div>
  <p>${escapeText(hints[mode])}</p>
@@ -1179,6 +1191,11 @@ function playbackWarning(h,view='compact',index){
  const archived=h.status==='Completed'&&h.detail?.includes(' · Original archived at ')
  const full=view==='full'
  if(h.replacement)return replacementStatus(h,full,index)
+ if(h.audioIssue){
+  return `<section class="review"><strong>${audioBadge(h.audioIssue)}</strong>
+   ${h.playback.windows.length?playbackTimes(h.playback,full?32:2):''}
+   ${full?button('replacement','Find replacement','search','',h.job):view==='history'?button('details','Review details','chevron','plain',index):''}</section>`
+ }
  const heading=confirmed?'Review playback · Errors in original':'Review playback'
  const top=`<strong>${icon('alert',17)}${heading}</strong>`
  const reviewJob=full&&archived?h.job:null
@@ -1355,7 +1372,7 @@ async function findReplacement(job){
   }
   offers.innerHTML=`<p>${choices.some(c=>c.diverse)?'Different sources are listed first. '+(result.source==='HDTV'?'Prefer WEB-DL over another HDTV capture.':''):'No clearly different source found.'} Source labels are estimates. Audio can be reused across releases.</p><fieldset><legend>Choose one release</legend>${choices.map((c,i)=>`
    <label><input type="radio" name="release" value="${i}" ${i===0?'checked':''}>
-   <span>${c.diverse?'<b class="badge b0">Different source · '+escapeText(c.source)+'</b> ':''}${escapeText(c.title)}<small>${escapeText(c.quality)} · ${size(c.size/1e9)}${c.equivalent?' · Overrides existing-file rejection':''}</small></span></label>`).join('')}</fieldset>
+   <span>${c.descriptive?audioBadge('possible')+' ':''}${c.diverse?'<b class="badge b0">Different source · '+escapeText(c.source)+'</b> ':''}${escapeText(c.title)}<small>${escapeText(c.quality)} · ${size(c.size/1e9)}${c.equivalent?' · Overrides existing-file rejection':''}</small></span></label>`).join('')}</fieldset>
    <p>Shrinkarr will save a verified copy of the current file (${size(bytes/1e9)}) at <strong>${escapeText(backup)}</strong>. Keep it until you verify the import, then remove it manually.</p>
    <p>${service} handles downloading and importing. Earlier releases can appear under different names. Check your selection before confirming.</p>
    <button class="primary" type="button">Request download from ${service}</button>`

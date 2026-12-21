@@ -162,7 +162,7 @@ The [Compose quick start](../README.md#docker-compose-on-linux) uses the public 
 
 | Tag | What it runs |
 | --- | --- |
-| `v1.1.1` | A specific published release. Use this to control when you upgrade. |
+| `v1.1.2` | A specific published release. Use this to control when you upgrade. |
 | `latest` | The most recent successful build from `main`. |
 | `dev` | The most recent successful build from `dev`. Use separate test data. |
 | `sha-<full commit ID>` | A particular published build for testing or rollback. |
@@ -321,7 +321,7 @@ Use one dashboard as the coordinator. It owns the queue, job records, output fol
 ```dotenv
 COMPOSE_FILE=compose.worker.yaml:compose.dri.yaml
 JT_IMAGE=ghcr.io/flashdancee/shrinkarr
-JT_TAG=v1.1.1
+JT_TAG=v1.1.2
 JT_COORDINATOR=http://10.42.0.10:8765
 JT_MEDIA_PATH=/path/to/library
 JT_DRI_DEVICE=/dev/dri/renderD128
@@ -404,6 +404,30 @@ Some glitches leave no decoder warnings. Click a timestamp to review playback.
 Radarr selection process. Confirming a download saves a safety copy and sends
 a request to the configured manager. Review the import in History.
 Health scans by themselves never change a media file.
+
+### Descriptive audio
+
+Under **Library Health**, the descriptive audio check is enabled by default.
+**Audio flags** filters the list. A red finding means every track is marked
+as descriptive or the file has no audio. An amber finding means only
+descriptive English is present alongside other tracks, or the filename
+suggests narration. A standard English track alongside a descriptive track
+is fine. Shrinkarr uses stream flags and labels. It cannot detect unlabelled
+narration mixed into a soundtrack.
+
+On upgrade, rescan folders normally to populate audio metadata. Reading
+older entries once can take longer. New and changed files use the same
+probe as video metadata. A playback check can also supply this information.
+Automation skips flagged and unprobed files while the rule is enabled.
+Manual selections remain available. **Ignore audio flag** allows that file
+through the rule. **Restore ignored audio flags** restores all audio flags.
+Playback errors remain visible independently.
+
+**Review audio** plays a short sample of the first track. For eligible MKVs,
+**Find replacement** searches Sonarr or Radarr. Suspected descriptive releases
+appear last. Only confirming a release requests a download. For an audio
+finding, History checks the imported file for a standard English track and
+reports uncertain metadata separately. Listen before removing safety copies.
 
 ### Analytics
 
