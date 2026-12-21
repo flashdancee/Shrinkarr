@@ -435,3 +435,31 @@ test('health planner offers scheduling, date windows and safe folder names',()=>
  for(const depth of ['metadata','sample','deep'])assert.ok(html.includes('data-depth="'+depth+'"'))
  assert.equal(run('healthDuration(716400)'),'8d 7h')
 })
+
+test('health preview shows date matches before skips only for timed checks',()=>{
+ const run=load()
+ run(fs.readFileSync(path.join(__dirname,'../live/studio.js'),'utf8'))
+ run('const preview={count:8,skipped:2,unknown:3,dateSources:{discovered:2,created:1,modified:7}}')
+ assert.equal(run('healthDates(preview,{days:7})'),'10 matched · 2 first seen · 1 by creation date · 7 by modification date · 3 undated excluded')
+ assert.equal(run('healthDates(preview,{days:0})'),'')
+})
+
+test('health graph stays visible between files and during pause',()=>{
+ const run=load()
+ run(fs.readFileSync(path.join(__dirname,'../live/studio.js'),'utf8'))
+ run(`const data={run:{plan:{depth:'metadata',days:0,folder:''},done:2,total:12,busy:true,source:'Manual'},
+  rate:3600,remaining:10,issues:0,active:[],workers:[{worker:'node',speeds:[191,197],id:null}]}`)
+ const gap=run('healthBanner(data)')
+ assert.match(gap,/Running/)
+ assert.match(gap,/197.0 files\/min/)
+ assert.match(gap,/<polyline/)
+ assert.match(gap,/Last recorded speed/)
+ assert.match(gap,/10 sec/)
+ const paused=run('healthBanner({...data,paused:true})')
+ assert.match(paused,/Paused/)
+ assert.match(paused,/<polyline/)
+ assert.doesNotMatch(paused,/10 sec/)
+ const next=run('data.workers[0].id=0; healthBanner({...data,active:data.workers})')
+ assert.match(next,/S01E10/)
+ assert.match(next,/<polyline/)
+})

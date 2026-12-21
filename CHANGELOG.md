@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v1.2.1 — 2026-12-21
+
+### Fixed
+
+- Library Health now uses indexed file creation or modification dates when the first discovery date is missing. The preview shows how many files matched each date source.
+- Keep each worker’s speed graph visible between files and when a health scan pauses.
+
 ## v1.2.0 — 2026-12-21
 
 ### Added

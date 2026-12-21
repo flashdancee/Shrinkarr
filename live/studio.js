@@ -299,32 +299,42 @@ const healthDays=[0,1,7,30,90]
 const healthRange=n=>!n?'All time':n===1?'Last 24h':'Last '+n+' days'
 const healthDuration=s=>s==null?'Waiting for timing data':s<60?Math.ceil(s)+' sec':s<3600?Math.ceil(s/60)+' min':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m':Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h'
 const healthCount=n=>n.toLocaleString()
+function healthDates(p,plan){
+ if(!plan.days)return ''
+ const parts=[], s=p.dateSources
+ if(s)parts.push(healthCount(p.count+p.skipped)+' matched',healthCount(s.discovered)+' first seen',
+  healthCount(s.created)+' by creation date',healthCount(s.modified)+' by modification date')
+ if(p.unknown)parts.push(healthCount(p.unknown)+' undated '+(plan.include?'included':'excluded'))
+ return parts.join(' · ')
+}
 const healthSummary=p=>[healthModes[p.depth][0],p.folder?escapeText(p.folder):'All folders',healthRange(p.days),p.include&&p.days?'Including undated':'',p.skip?'Skip checked':'Repeat all matches'].filter(Boolean).join(' · ')
 
 function healthBanner(d){
  const r=d.run, active=d.active, n=d.allIssues??d.issues
  const pct=r&&r.total?100*r.done/r.total:0
- const phase=d.paused?'Paused':active.length?'Running':'Waiting for idle workers'
+ const participants=d.workers??active
+ const running=!d.paused&&(active.length>0||r?.busy)
+ const phase=d.paused?'Paused':running?'Running':'Waiting for idle workers'
  const wave=Array.from({length:28},(_,i)=>`<path d="M0 ${48+i*2} C115 ${130-i*2} 168 ${-46+i*4.3} 265 ${50+i*1.4} S386 ${110-i*4.3} 455 ${53-i*.7} S536 ${10+i*3.8} 600 ${50+i}"/>`).join('')
  const last=d.recentRuns?.[0]
  const progress=r?`<div class="st-actions"><b>${healthCount(r.done)} of ${healthCount(r.total)} files checked</b><strong>${pct.toFixed(1)}%</strong></div>
  <div class="meter" role="progressbar" aria-label="Health check" aria-valuenow="${pct.toFixed(1)}"><div style="width:${pct}%"></div></div>`:''
- const workers=active.map((a,i)=>{
+ const workers=participants.map((a,i)=>{
   const rates=a.speeds||[], max=Math.max(1,...rates)
   const points=rates.map((v,j)=>[100*j/(rates.length-1||1),22-20*v/max].join(',')).join(' ')
   return `<div style="--node:${['#61caff','#b8a1ff','#5ee3b8','#ff9877'][i%4]}"><b>${icon('pc',15)} ${escapeText(a.worker)}</b>
   <div class="row">${rates.length?rates.at(-1).toFixed(1)+(r?.plan.depth==='metadata'?' files/min':'×'):'Measuring…'}
   ${rates.length>1?`<svg aria-hidden="true" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points="${points}" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>`:''}</div>
-  <small>${studioLabel(catalog[a.id])}</small></div>`
+  <small>${d.paused?'Paused':a.id!=null?studioLabel(catalog[a.id]):'Between files · Last recorded speed'}</small></div>`
  }).join('')
  return `<div class="lh-hero">
  <svg class="lh-wave" viewBox="0 0 600 124" preserveAspectRatio="none" aria-hidden="true">${wave}</svg>
- <div class="st-actions"><span class="lh-kicker">${icon('pulse')} ${r?healthModes[r.plan.depth][0]+' check':'Read-only checks'} <span class="lh-status ${!d.paused&&active.length?'on':''}">${r?phase:'Idle'}</span></span>
+ <div class="st-actions"><span class="lh-kicker">${icon('pulse')} ${r?healthModes[r.plan.depth][0]+' check':'Read-only checks'} <span class="lh-status ${running?'on':''}">${r?phase:'Idle'}</span></span>
  ${r?`<div class="st-actions"><button data-hpause>${d.paused?icon('play',14)+' Resume':icon('pause',14)+' Pause'}</button><button data-stop>${icon('stop',14)} Stop</button></div>`:''}</div>
  <h2>${r?escapeText(r.plan.folder.split('/').pop()||'All folders'):last?'Last scan · '+escapeText(last.status):'Ready to check your library'}</h2>
- <p>${r?healthRange(r.plan.days)+' · '+r.source+' · '+active.length+' active':last?healthSummary(last.plan):'Choose a scan depth and folder below.'} · Transcodes take priority</p>
+ <p>${r?healthRange(r.plan.days)+' · '+r.source+' · '+participants.length+(participants.length===1?' worker':' workers'):last?healthSummary(last.plan):'Choose a scan depth and folder below.'} · Transcodes take priority</p>
  ${progress}
- ${studioStats([...(r?[[icon('library',15)+' Remaining',healthCount(d.remaining)],[icon('speed',15)+' Files per hour',d.rate&&active.length?healthCount(Math.round(d.rate)):'—'],[icon('clock',15)+' Est. time left',d.rate&&active.length?healthDuration(d.remaining*3600/d.rate):'—']]:[['Indexed',healthCount(d.total)],['Health reports',healthCount(d.checked)],['Last scan',last?healthCount(last.done)+' files':'—']]),[icon('alert',15)+' Needs review',healthCount(n)]])}
+ ${studioStats([...(r?[[icon('library',15)+' Remaining',healthCount(d.remaining)],[icon('speed',15)+' Files per hour',d.rate&&running?healthCount(Math.round(d.rate)):'—'],[icon('clock',15)+' Est. time left',d.rate&&running?healthDuration(d.remaining*3600/d.rate):'—']]:[['Indexed',healthCount(d.total)],['Health reports',healthCount(d.checked)],['Last scan',last?healthCount(last.done)+' files':'—']]),[icon('alert',15)+' Needs review',healthCount(n)]])}
  </div>${workers?`<div class="lh-workers">${workers}</div>`:''}
  ${d.upNext?`<div class="lh-next st-actions"><span>Up next · ${healthSummary(d.upNext)}</span><button data-remove>Remove</button></div>`:''}`
 }
@@ -349,8 +359,9 @@ function healthPlanner(d){
  ${[...healthDays,-1].map(n=>`<button data-days="${n}">${n<0?'Custom':n===0||n===1?healthRange(n):n+' days'}</button>`).join('')}
  </div><label id="hCustom" hidden>Within the last <input id="hDays" type="number" min="1" max="3650" value="14" required> days</label></div>
  </div>
- <div class="st-actions"><label><input type="checkbox" id="hSkip">Skip unchanged files checked at this depth or deeper</label><label id="hUndated"><input type="checkbox" id="hInclude">Include files with no added date</label></div>
- <small>Added means first seen by Shrinkarr. Replacements get a new date. <span data-unknown></span></small>
+ <div class="st-actions"><label><input type="checkbox" id="hSkip">Skip unchanged files checked at this depth or deeper</label><label id="hUndated"><input type="checkbox" id="hInclude">Include files with no usable date</label></div>
+ <small>Uses the date Shrinkarr first saw the file, then its creation or modification date if needed.</small>
+ <small data-dates></small>
  <small data-compat></small>
  <div class="lh-foot lh-between st-actions"><div role="status"><strong data-estimate></strong><small data-reason></small></div><button class="primary" data-hsubmit></button></div>
  </section>
@@ -415,7 +426,7 @@ async function libraryHealth(panel){
   for(const b of panel.querySelectorAll('[data-depth]'))b.setAttribute('aria-pressed',String(b.dataset.depth===plan.depth))
   for(const b of panel.querySelectorAll('[data-days]'))b.setAttribute('aria-pressed',String(+b.dataset.days===day))
   find('[data-compat]').textContent=info.needsUpdate&&plan.depth!=='deep'?'Only updated nodes handle Metadata and Sample. '+info.needsUpdate+' older worker(s) can still run Deep checks.':''
-  find('[data-unknown]').textContent=''
+  find('[data-dates]').textContent=''
   reason.textContent=''
   if(custom&&!find('#hDays').validity.valid){label.textContent='Enter 1 to 3,650 whole days.';return}
   if(plan.folder&&!info.folders.includes(plan.folder)){label.textContent='Choose an indexed folder or clear for all folders.';return}
@@ -428,7 +439,7 @@ async function libraryHealth(panel){
     action.disabled=fetching||(!p.count&&view!=='schedule')
     label.textContent=healthCount(p.count)+(p.count===1?' file':' files')+' to check'+(p.estimate?' · ~'+healthDuration(p.estimate):'')
     reason.textContent=(view==='schedule'?'If run now · ':'')+healthCount(p.skipped)+' already checked and skipped'+(p.estimate||!p.count?'':' · Estimate after first run')
-    find('[data-unknown]').textContent=p.unknown?healthCount(p.unknown)+' undated files '+(plan.include?'included.':'excluded.'):''
+    find('[data-dates]').textContent=healthDates(p,plan)
    }catch(e){if(ticket===seqPlan)label.textContent=e.message}
   },160)
  }

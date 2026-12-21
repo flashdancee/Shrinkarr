@@ -15,7 +15,7 @@ import encoders
 import scratch
 
 VERSION=1  # Wire protocol. Compatible releases can run together.
-SOFTWARE='1.2.0'
+SOFTWARE='1.2.1'
 REVISION=os.getenv('JT_REVISION','')
 if not re.fullmatch('[0-9a-f]{40}',REVISION):
     REVISION=''

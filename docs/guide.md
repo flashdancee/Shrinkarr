@@ -403,7 +403,12 @@ other indexed folder. Clearing the folder field selects all folders.
 
 **Added to library** uses the time Shrinkarr first indexed each file. Choose
 the last 24 hours, 7, 30 or 90 days, or enter a rolling window of 1–3,650 days.
-Replacements get a new date. Older entries without a recorded date stay out
+Replacements get a new date. For older entries without a discovery date,
+Shrinkarr uses the file creation date when available, then the indexed
+modification date. The latter works immediately. Regular Library scans
+collect creation dates on supported filesystems. Both are estimates because
+copies can retain older timestamps. The preview counts matches by date
+source before skipping checked files. Files with no usable date stay out
 of timed scans unless you include them. All time includes undated files.
 Unchanged files with an equal or deeper successful report are skipped by
 default. A lighter check cannot clear a deeper playback warning.

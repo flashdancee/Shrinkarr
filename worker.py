@@ -252,6 +252,29 @@ def stamp(path,root=None,*,storage=False):
     return [s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns]
 
 
+def cache_creation_dates(items):
+    """Collect optional birth times for legacy entries in one GNU stat call per batch."""
+    if not items:return
+    # Linux Python stat results lack birth time. Match by stamp even when a file
+    # disappears and stat returns fewer rows. Unsupported shares report zero.
+    try:
+        result=subprocess.run(['stat','-c','%W %d %i %s %Y %Z','--',*(media_path(m) for m in items)],
+                              capture_output=True,timeout=10)
+    except (OSError,subprocess.SubprocessError):
+        return
+    dates={}
+    for line in result.stdout.splitlines():
+        try:
+            birth,dev,ino,size,mtime,ctime=map(int,line.split())
+        except ValueError:
+            continue
+        if 0<birth<=time.time():dates[dev,ino,size,mtime,ctime]=birth
+    for m in items:
+        dev,ino,size,mtime,ctime=m['signature']
+        birth=dates.get((dev,ino,size,mtime//10**9,ctime//10**9))
+        if birth:m['createdAt']=birth
+
+
 def probe(path):
     result=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file',
         '-show_entries',
@@ -736,6 +759,7 @@ class Lab:
                 self.scan_checkpoint()
                 self.check_started=time.monotonic()
                 self.scan_info.update(phase='checking',total=total)
+        legacy=[]
         for base,names,media_type in batches:
             for name in names:
                 if background: self.scan_checkpoint()
@@ -762,13 +786,20 @@ class Lab:
                             if old.get('fingerprint')==m['fingerprint'] or (unchanged and not old.get('fingerprint')):
                                 m['id']=old['id']
                                 m['addedAt']=old.get('addedAt')
+                                if unchanged and old.get('createdAt'):m['createdAt']=old['createdAt']
                                 if old.get('reviewSource'):m['reviewSource']=True
                             else:
                                 # Ambiguous replacement (including a legacy entry without a
                                 # baseline). Never silently inherit the old queue or approval.
                                 m['id']=int(hashlib.sha256((str(m['id'])+m['fingerprint']).encode()).hexdigest()[:12],16)
                                 m['reviewSource']=True
-                    ready[str(m['id'])]={**m,'available':True}
+                    key=str(m['id'])
+                    ready[key]={**m,'available':True}
+                    if not m.get('addedAt') and not m.get('createdAt'):
+                        legacy.append(ready[key])
+                        if len(legacy)==128:
+                            cache_creation_dates(legacy)
+                            legacy.clear()
                 except (ValueError,OSError,IndexError,KeyError,subprocess.SubprocessError,TypeError):
                     errors+=1
                     m=None
@@ -776,6 +807,7 @@ class Lab:
                     with self.lock:
                         if m: self.scan_latest=m
                         self.scan_info.update(found=len(ready),checked=len(ready)+errors,errors=errors)
+        cache_creation_dates(legacy)
         return ready,errors
 
     def commit_scan(self,ready,start):

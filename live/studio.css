@@ -119,7 +119,9 @@ dialog.st-review{width:min(780px,95vw)}
 .lh-workers b{font-size:13px;font-weight:550}
 .lh-workers svg,.lh-workers .row{color:var(--node)}
 .lh-workers .row{font-size:18px;font-weight:620;margin:5px 0}
-.lh-workers .row svg{width:50%;height:24px}
+.lh-workers .row svg{width:50%;height:24px;min-width:0;flex-shrink:1}
+.lh-workers>div{min-width:0}
+.lh-workers small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lh-tabs{gap:24px}
 .lh-tabs button{background:none;padding:9px 0;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted)}
 .lh-tabs button[aria-pressed=true]{color:var(--text);border-color:var(--brand)}

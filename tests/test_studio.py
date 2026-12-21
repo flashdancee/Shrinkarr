@@ -246,7 +246,7 @@ class StudioTests(unittest.TestCase):
         from health import PLAN
         now=time.time()
         self.lab.items['1'].update(path='Series/Season 1/episode.mkv',addedAt=now-4*86400)
-        self.lab.items['2'].update(path='Series/Season 10/episode.mkv')
+        self.lab.items['2'].update(path='Series/Season 10/episode.mkv',signature=[0,0,1,0,0])
         def count(**kw):
             return self.s.request(dict(action='healthPlan',plan=dict(PLAN,**kw)))['count']
         self.assertEqual(count(days=1),0)
@@ -262,6 +262,52 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(count(depth='deep'),1)
         self.assertEqual(count(depth='sample'),0)
         self.assertEqual(count(depth='sample',skip=False),1)
+
+    def test_health_legacy_date_fallback_and_skips(self):
+        from health import PLAN
+        now=int(time.time())
+        old=now-10*86400
+        recent=now-3600
+        first,second=self.lab.items.values()
+        for item in (first,second):item['signature'][3]=recent*10**9
+        first.update(addedAt=old,createdAt=recent)
+        second.update(createdAt=old)
+        with patch.object(w,'stamp',side_effect=AssertionError):
+            self.assertEqual(self.s.select_health(PLAN)[1]['count'],0)
+            first['addedAt']=None
+            second['createdAt']=now+86400
+            self.s.checks['1']=dict(depth='deep',windows=[])
+            info=self.s.request(dict(action='healthPlan',plan=PLAN))
+            self.assertEqual(info['dateSources'],dict(discovered=0,created=1,modified=1))
+            self.assertEqual((info['count'],info['skipped'],info['unknown']),(1,1,0))
+            self.s.health(plan=PLAN,source='Scheduled')
+            self.assertEqual(list(self.s.pending),['2'])
+
+    def test_health_missing_and_future_dates(self):
+        from health import PLAN
+        for item in self.lab.items.values():
+            item['signature'][3]=time.time_ns()+86400*10**9
+            item['signature'][4]=time.time_ns()
+        self.lab.items['1']['addedAt']=time.time()-100
+        self.lab.items['2']['addedAt']='invalid'
+        info=self.s.select_health(PLAN)[1]
+        self.assertEqual(info['dateSources']['discovered'],1)
+        self.assertEqual((info['count'],info['unknown']),(1,1))
+        for option in (dict(include=True),dict(days=0)):
+            self.assertEqual(self.s.select_health(dict(PLAN,**option))[1]['count'],2)
+
+    def test_legacy_birth_times_match_stamp_even_with_partial_stat_output(self):
+        first,second=self.lab.items.values()
+        first['signature']=[2,3,4,5100000000,6000000000]
+        second['signature']=[2,7,4,5100000000,6000000000]
+        with patch.object(subprocess,'run') as stat:
+            stat.return_value.stdout=b'0 2 3 4 5 6\n1234 2 7 4 5 6\n'
+            w.cache_creation_dates([first,second])
+            self.assertNotIn('createdAt',first)
+            self.assertEqual(second['createdAt'],1234)
+            stat.side_effect=FileNotFoundError
+            w.cache_creation_dates([first])
+            self.assertNotIn('createdAt',first)
 
     def test_dedicated_schedule_survives_restart_and_toggle(self):
         from health import SCHEDULE,PLAN
@@ -361,3 +407,25 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(errors,0)
             self.assertNotIn(key,ready)
             self.assertGreater(next(iter(ready.values()))['addedAt'],42)
+
+    def test_worker_speed_survives_gaps_but_not_the_end_of_a_scan(self):
+        from health import PLAN
+        self.s.health(plan=dict(PLAN,days=0,depth='metadata'))
+        for _ in range(2):
+            m=self.lab.items[self.s.pending.popleft()]
+            a=self.s.reserve('',m,'health',w.initial()['profiles'][0],0)
+            a.update(depth='metadata',started=time.monotonic()-.3)
+            busy=self.s.health_info()
+            self.assertEqual(busy['workers'],busy['active'])
+            self.assertEqual(busy['workers'][0]['id'],m['id'])
+            with patch.object(self.s,'execute',side_effect=lambda a,m,out:out.write_text('{}')):
+                self.s.check_one(a,m)
+            gap=self.s.health_info()
+            self.assertFalse(gap['active'])
+            self.assertIsNone(gap['workers'][0]['id'])
+            self.assertEqual(gap['remaining'],len(self.s.pending))
+            self.assertEqual(len(gap['workers'][0]['speeds']),gap['run']['done'])
+        self.s.finish_health('Completed')
+        self.assertEqual(self.s.health_info()['workers'],[])
+        self.s.health(full=True)
+        self.assertEqual(self.s.health_info()['workers'],[])

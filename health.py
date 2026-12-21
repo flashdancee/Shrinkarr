@@ -23,6 +23,19 @@ def next_run(rule, now):
         return at.timestamp()
 
 
+def health_date(item,now):
+    """Use indexed dates only. A plan preview must never walk the media share."""
+    for field,source in (('addedAt','discovered'),('createdAt','created')):
+        value=item.get(field)
+        if type(value) in (int,float) and 0<value<=now:return source,value
+    # The fourth stamp field is mtime in nanoseconds. ctime tracks metadata changes.
+    stamp=item.get('signature')
+    if isinstance(stamp,list) and len(stamp)>3:
+        ns=stamp[3]
+        if type(ns) is int and 0<ns<=now*1e9:return 'modified',ns/1e9
+    return None,None
+
+
 def merge_result(previous,result):
     # A lighter scan cannot clear existing playback findings or grant deep coverage.
     if not previous:return result
@@ -50,7 +63,7 @@ class Health:
         self.pending=deque()
         self.scanning=self.scheduled=self.paused=False
         self.run=None
-        self.speeds={}
+        self.health_workers={}
         self.scope_cache=None
         self.data.setdefault('healthRuns',[])
 
@@ -79,7 +92,9 @@ class Health:
         self.validate_plan(p,saved=saved)
         prefix=p['folder'].rstrip('/')+'/'
         storage=tuple(str(x).rstrip('/')+'/' for x in self.lab.storage_roots())
-        cutoff=time.time()-p['days']*86400
+        now=time.time()
+        cutoff=now-p['days']*86400
+        sources=dict(discovered=0,created=0,modified=0)
         depth=DEPTHS.index(p['depth'])
         keys=deque()
         unknown=skipped=0
@@ -88,10 +103,12 @@ class Health:
             path=str(w.media_path(m))
             if not path.startswith(prefix) or path.startswith(storage):continue
             if p['days']:
-                if not m.get('addedAt'):
+                source,when=health_date(m,now)
+                if not source:
                     unknown+=1
                     if not p['include']:continue
-                elif m['addedAt']<cutoff:continue
+                elif when<cutoff:continue
+                else:sources[source]+=1
             last=self.checks.get(k)
             if (p['skip'] and last and not last.get('error') and
                 DEPTHS.index(last.get('depth','deep'))>=depth and
@@ -99,7 +116,7 @@ class Health:
                 skipped+=1
                 continue
             keys.append(k)
-        return keys,dict(count=len(keys),unknown=unknown,skipped=skipped)
+        return keys,dict(count=len(keys),unknown=unknown,skipped=skipped,dateSources=sources)
 
     def schedule_info(self):
         rule=self.data.get('healthSchedule',SCHEDULE)
@@ -144,7 +161,7 @@ class Health:
         self.scheduled=scheduled  # legacy Automation window only
         self.scanning=True
         self.paused=False
-        self.speeds={}
+        self.health_workers.clear()
         self.run=dict(plan=plan,source='Automation' if scheduled else source,at=int(time.time()*1000),
                       total=info['count'],done=0,flagged=0,failed=0,seconds=0)
         self.ticked=time.monotonic()
@@ -154,6 +171,7 @@ class Health:
         if not self.scanning:return
         self.scanning=self.paused=self.scheduled=False
         self.pending.clear()
+        self.health_workers.clear()
         for a in self.active.values():
             if a['task']=='health':a['cancelled']=True
         if self.run:
@@ -174,20 +192,27 @@ class Health:
             seconds=m['min']*60
             if a['depth']=='sample':seconds=min(seconds,60)
             rate=(60 if a['depth']=='metadata' else seconds)/elapsed
-            self.speeds.setdefault(a['worker'],deque(maxlen=16)).append(round(rate,2))
+            self.health_workers[a['worker']]['speeds'].append(round(rate,2))
 
     def health_info(self):
+        # A poll can land entirely between two short metadata probes. Keep
+        # the run's worker order and samples separate from current assignments.
+        workers=[]
         active=[]
-        for a in self.active.values():
-            if a['task']!='health':continue
-            samples=list(self.speeds.get(a['worker'],()))
-            if a.get('speed'):samples.append(a['speed'])
-            active.append(dict(id=a['id'],worker=a['machine'],speeds=samples))
+        for wid,stats in self.health_workers.items():
+            row=dict(worker=stats['worker'],speeds=list(stats['speeds']),id=None)
+            a=self.active.get(wid)
+            if a and a['task']=='health' and not a['cancelled']:
+                row['id']=a['id']
+                if a.get('speed'):row['speeds'].append(a['speed'])
+                active.append(row)
+            workers.append(row)
         rate=None
         if self.run and self.run['done'] and self.run['seconds']>0:
             rate=3600*self.run['done']/self.run['seconds']
-        return dict(running=self.scanning,paused=self.paused,rate=rate,active=active,
-                    remaining=len(self.pending)+len(active),run=self.run.copy() if self.run else None,
+        in_flight=sum(a['task']=='health' for a in self.active.values()) if self.scanning else 0
+        return dict(running=self.scanning,paused=self.paused,rate=rate,active=active,workers=workers,
+                    remaining=len(self.pending)+in_flight,run=self.run.copy() if self.run else None,
                     recentRuns=self.data['healthRuns'],upNext=self.data.get('nextHealth'),**self.schedule_info())
 
     def health_action(self,action,b):

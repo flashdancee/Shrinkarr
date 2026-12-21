@@ -185,6 +185,8 @@ class Studio(Health):
         a=dict(worker=wid,machine=self.lab.pool.workers[wid]['name'] if wid else w.NAME,
                id=m['id'],job=secrets.token_hex(8),cancelled=False,paused=False,task=task,profile=p,index=index)
         self.active[wid]=a
+        if task=='health' and wid not in self.health_workers:
+            self.health_workers[wid]=dict(worker=a['machine'],speeds=deque(maxlen=16))
         return a
 
     def execute(self,a,m,out,offset=0):
