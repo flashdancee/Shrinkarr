@@ -302,6 +302,39 @@ test('replacement states show the real filenames, separate the old warning and p
  assert.match(view(),/Identical audio · review playback/)
 })
 
+test('replacement dialog only confirms a successful grab and escapes errors',async()=>{
+ for(const service of ['Sonarr','Radarr']){
+  const run=load()
+  await run(`
+   const status={},close={},submit={},offers={
+    querySelector:s=>s==='button'?submit:{value:0},replaceChildren(){}
+   }
+   document.body={append(){}}
+   document.createElement=()=>({showModal(){this.open=true},querySelector:s=>s==='button'?close:s==='p'?status:offers})
+   poll=()=>{}
+   let resolveGrab,rejectGrab
+   managerRequest=({action})=>action==='search'?
+    {service:'${service}',title:'Test',choices:[{title:'New',quality:'HD',token:'a',size:1000}],backup:'copy.mkv',size:1000}:
+    new Promise((resolve,reject)=>{resolveGrab=resolve;rejectGrab=reject})
+   findReplacement('test')
+  `)
+  const done=run('submit.onclick()')
+  assert.match(run('status.innerHTML'),/request-notice busy/)
+  assert.doesNotMatch(run('status.innerHTML'),/Request sent/)
+  if(service==='Sonarr'){
+   run("resolveGrab({message:'Sent'})")
+   await done
+   assert.match(run('status.innerHTML'),/request-notice sent[\s\S]*Request sent to Sonarr/)
+  }else{
+   run("rejectGrab(Error('Check <Activity>'))")
+   await done
+   assert.match(run('status.innerHTML'),/request-notice error[\s\S]*Check &lt;Activity&gt;/)
+   assert.doesNotMatch(run('status.innerHTML'),/Request sent/)
+  }
+  assert.doesNotMatch(run('status.innerHTML'),/request-notice busy/)
+ }
+})
+
 test('replacement review uses archive times and allows incomplete checks to be retried',()=>{
  const run=load()
  run(`const item={job:'abc',status:'Completed',detail:'output · Original archived at /archive/test.mkv',

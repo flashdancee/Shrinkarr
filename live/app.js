@@ -1351,11 +1351,19 @@ async function manageConnection(form,action,fields){
  }catch(e){form.querySelector('output').textContent=e.message}
  finally{for(const b of form.querySelectorAll('button'))b.disabled=false}
 }
+function replacementNotice(state,heading,detail){
+ const symbol=state==='busy'?'':icon(state==='sent'?'check':'alert',22)
+ return `<span class="request-notice ${state}">
+  <span aria-hidden="true">${symbol}</span>
+  <span><strong>${escapeText(heading)}</strong>${escapeText(detail)}</span>
+ </span>`
+}
+
 async function findReplacement(job){
  const panel=document.createElement('dialog')
  panel.className='replacement'
  panel.innerHTML=`<div class="row"><h2>Request replacement</h2><button type="button">Close</button></div>
- <p role="status">Matching the current file and searching for alternative releases…</p><div class="offers"></div>`
+ <p role="status" aria-atomic="true">${replacementNotice('busy','Searching for replacements','Matching the current file and looking for alternative releases…')}</p><div class="offers"></div>`
  document.body.append(panel)
  panel.onclose=()=>panel.remove()
  const close=panel.querySelector('button'),status=panel.querySelector('p'),offers=panel.querySelector('.offers')
@@ -1379,15 +1387,18 @@ async function findReplacement(job){
   offers.querySelector('button').onclick=async()=>{
    const choice=choices[offers.querySelector(':checked').value]
    offers.replaceChildren()
-   status.textContent='Saving and checking the safety copy before sending the request…'
+   status.innerHTML=replacementNotice('busy','Preparing request',`Saving and checking the safety copy before sending the request to ${service}…`)
    try{
     const sent=await managerRequest({action:'grab',job,token:choice.token,confirm:true})
-    status.textContent=sent.message
-    toast(sent.message)
-   }catch(e){status.textContent=e.message}
+    status.innerHTML=replacementNotice('sent',`Request sent to ${service}`,`Check Activity in ${service} for download and import progress.`)
+    if(!panel.open)toast(sent.message)
+   }catch(e){
+    status.innerHTML=replacementNotice('error','Request not confirmed',e.message)
+    if(!panel.open)toast(e.message)
+   }
    poll()
   }
- }catch(e){status.textContent=e.message}
+ }catch(e){status.innerHTML=replacementNotice('error','Search failed',e.message)}
 }
 
 function artworkSettings(){

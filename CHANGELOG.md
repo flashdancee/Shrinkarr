@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.1.4 — 2026-12-21
+
+### Changed
+
+- Replacement requests show a spinner during search and safety copy verification, then a green confirmation when Sonarr or Radarr accepts the request. Unconfirmed requests have a separate warning.
+
 ## v1.1.3 — 2026-12-21
 
 ### Added
