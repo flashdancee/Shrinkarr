@@ -423,6 +423,20 @@ Manual selections remain available. **Ignore audio flag** allows that file
 through the rule. **Restore ignored audio flags** restores all audio flags.
 Playback errors remain visible independently.
 
+Use **Recheck file** on an audio finding to reread the tracks on disk. If
+the old filename is missing, Shrinkarr can look up the current file in
+Sonarr or Radarr. It also recognizes a unique matching episode number in
+the original season folder. Ambiguous matches stay flagged. For an untagged
+replacement, listen to confirm the audio even if the old flag clears.
+
+After Shrinkarr verifies a requested import it refreshes the audio finding.
+For manual imports, the coordinator checks up to 12 flagged paths per minute
+and waits for changed files to be at least a minute old. This background
+check uses the filesystem only. If a movie was renamed, use **Recheck file**
+with Radarr connected or rescan its folder. Rechecking leaves media and the
+queue untouched. A replacement gets its own library entry while History
+retains the original file's record.
+
 Each audio finding lists the file's tracks, languages, codecs, channels and
 default marker. Expand a track type to see the tags behind it. **Unknown**
 means the tags don't establish the type. Existing findings can load missing

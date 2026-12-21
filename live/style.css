@@ -747,6 +747,7 @@ dialog.replacement{width:min(680px,95vw);overflow-wrap:anywhere}
 .request-notice>span:first-child{display:grid;place-items:center;flex:none;width:36px;height:36px;color:var(--accent);border:2px solid currentColor;border-radius:50%}
 .request-notice.busy>span:first-child{border-color:#ff936f40;border-top-color:var(--accent);animation:request-spin .85s linear infinite}
 .request-notice.sent{--accent:#60ebba;background:#15312c}
+.request-notice.uncertain{--accent:#ffcd72;background:#30271e}
 .request-notice.error{--accent:#ff8890;background:#381f29}
 @keyframes request-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.request-notice.busy>span:first-child{animation:none}}

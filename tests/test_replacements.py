@@ -238,6 +238,132 @@ class ReplacementTest(unittest.TestCase):
         self.assertFalse(req['result']['identical'])
         self.assertEqual(req['status'],'No errors detected at checked times')
 
+    def audio_finding(self,status='standard'):
+        self.m.update(signature=w.stamp(self.path),available=True,audioStatus='only',size=6e-9,
+                      scope='sample',title='Series',min=30)
+        probe=patch.object(w,'probe',return_value=(123,dict(audioStatus=status,audioTracks=[dict(kind='Descriptive')],
+                          codec_name='h264',width=1280,height=720)))
+        self.addCleanup(probe.stop)
+        return probe.start()
+
+    def test_recheck_reads_current_file_and_keeps_decoder_findings(self):
+        probe=self.audio_finding('only')
+        s=self.lab.studio
+        s.checks['1']=dict(windows=[dict(start=15,kind='video')])
+        self.assertEqual(s.request(dict(action='recheckAudio',id=1))['status'],'only')
+        self.assertEqual(s.request(dict(action='health'))['rows'][0]['tracks'][0]['kind'],'Descriptive')
+        probe.return_value[1]['audioStatus']='standard'
+        result=s.request(dict(action='recheckAudio',id=1))
+        self.assertFalse(result['changed'])
+        self.assertEqual(result['status'],'standard')
+        row=s.request(dict(action='health'))['rows'][0]
+        self.assertIsNone(row['audioIssue'])
+        self.assertEqual(row['windows'][0]['kind'],'video')
+        self.api.assert_not_called()
+
+    def test_recheck_manual_import_with_stale_manager_preserves_history(self):
+        self.audio_finding('unknown')
+        new=self.path.with_name('Series.2x01.HDTV.mkv')
+        self.path.rename(new)
+        for suffix in ['S02E10','S02E01-E02','S02E01.sample','S02E01E02']:
+            new.with_name('Series.'+suffix+'.mkv').write_bytes(b'other')
+        self.responses['episodefile/5']=self.f
+        result=self.lab.studio.request(dict(action='recheckAudio',id='1'))
+        self.assertEqual(result,dict(changed=True,file=new.name,status='unknown'))
+        self.assertEqual(self.lab.studio.request(dict(action='health'))['audioCount'],0)
+        self.assertFalse(self.m['available'])
+        self.assertEqual(self.lab.history[0]['id'],1)
+        saved=json.loads(w.STATE.read_text())['items']
+        self.assertEqual([w.media_path(m) for m in saved.values() if m['available']],[new])
+        self.assertEqual(new.read_bytes(),b'encode')
+        self.assertFalse(self.sent)
+
+    def test_recheck_no_guess_for_missing_or_ambiguous_or_queued(self):
+        probe=self.audio_finding()
+        self.path.unlink()
+        self.service.config.clear()
+        s=self.lab.studio
+        with self.assertRaisesRegex(ValueError,'not found'):s.recheck_audio('1')
+        new=self.path.with_name('Series.S02E01.mkv')
+        new.write_bytes(b'new')
+        other=self.path.with_name('Series.S02E01.WEB-B.mkv')
+        other.write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError,'Multiple'):s.recheck_audio('1')
+        probe.assert_not_called()
+        other.unlink()
+        self.lab.settings['queue']=[1]
+        with self.assertRaisesRegex(ValueError,'in use'):s.recheck_audio('1')
+        self.assertEqual(self.lab.settings['queue'],[1])
+        self.assertTrue(self.m['available'])
+        self.assertEqual(s.audio_issue('1'),'only')
+
+    def test_radarr_recheck_requires_matching_relative_path_and_size(self):
+        self.audio_finding()
+        self.m['type']='Movie'
+        new=self.path.with_name('Movie.WEB.mkv')
+        self.path.rename(new)
+        self.f.update(relativePath='Season 2/'+new.name,size=7)
+        self.responses['movie']=[dict(id=17,path='/movies/Series',movieFile=self.f)]
+        with self.assertRaisesRegex(ValueError,'not found'):self.lab.studio.recheck_audio('1')
+        self.f.update(size=6)
+        self.assertEqual(self.lab.studio.recheck_audio('1')['file'],new.name)
+        self.assertFalse(self.sent)
+
+    def test_sonarr_match_and_verification_during_scan(self):
+        self.audio_finding()
+        new=self.path.with_name('Renamed.mkv')
+        self.path.rename(new)
+        self.f.update(relativePath='Season 2/'+new.name,size=6)
+        self.responses['episodefile/5']=self.f
+        s=self.lab.studio
+        with self.lab.scanner:
+            with self.assertRaisesRegex(ValueError,'scan'):s.recheck_audio('1')
+        self.assertEqual(s.recheck_audio('1')['file'],new.name)
+        self.assertFalse(self.sent)
+
+    def test_recheck_changed_in_place_and_unreadable_input(self):
+        probe=self.audio_finding()
+        self.path.write_bytes(b'new content')
+        probe.side_effect=OSError()
+        with self.assertRaisesRegex(ValueError,'Unable to read'):
+            self.lab.studio.request(dict(action='recheckAudio',id=1))
+        self.assertTrue(self.m['available'])
+        probe.side_effect=None
+        result=self.lab.studio.recheck_audio('1')
+        self.assertTrue(result['changed'])
+        self.assertFalse(self.m['available'])
+        self.assertEqual(self.lab.studio.request(dict(action='health'))['audioCount'],0)
+
+    def test_manual_import_watcher_waits_for_stable_file_without_contacting_manager(self):
+        probe=self.audio_finding()
+        s=self.lab.studio
+        s.watch_audio()
+        new=self.path.with_name('Series.S02E01.720p.mkv')
+        self.path.rename(new)
+        s.watch_audio()
+        probe.assert_not_called()
+        with patch('time.time_ns',return_value=max(w.stamp(new)[3:])+61_000_000_000):
+            s.watch_audio()
+        probe.assert_called_once_with(new)
+        self.api.assert_not_called()
+        self.assertEqual(s.request(dict(action='health'))['issues'],0)
+
+    def test_confirmed_audio_import_reindexes_and_keeps_bad_replacement_flagged(self):
+        self.audio_finding('only')
+        s=self.lab.studio
+        s.health_job('1')
+        h=self.lab.history[0]
+        new=self.path.with_name('Renamed.mkv')
+        self.path.rename(new)
+        h['replacement']=dict(service='Sonarr',backup=str(self.archive),status='Requested',title='New')
+        with patch.object(r,'imported_file',return_value=(new,'WEB')),patch.object(r.playback,'audio_digest',return_value=None):
+            self.service.verify(self.lab,h)
+        self.assertEqual(h['replacement']['status'],'Descriptive audio only')
+        row,=s.request(dict(action='health'))['rows']
+        self.assertEqual(row['audioIssue'],'only')
+        self.assertEqual(w.media_path(self.lab.items[row['id']]),new)
+        self.assertNotEqual(row['id'],'1')
+
     def test_audio_only_health_finding_and_replacement(self):
         self.m.update(signature=w.stamp(self.path),available=True,audioStatus='only',size=6e-9,
                       scope='sample',title='Series',min=30)

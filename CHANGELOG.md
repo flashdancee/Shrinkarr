@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.1.5 — 2026-12-21
+
+### Added
+
+- **Recheck file** in Library Health refreshes a single audio finding, including renamed episodes. Confirmed imports refresh automatically. Background checks also detect manual replacements without a full scan.
+
 ## v1.1.4 — 2026-12-21
 
 ### Changed

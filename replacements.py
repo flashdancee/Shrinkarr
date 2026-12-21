@@ -49,7 +49,7 @@ def parts(path):
     return path.replace('\\','/').rstrip('/').casefold().split('/')
 
 
-def resolve(config,tv,path):
+def manager_item(config,tv,path):
     # Container mount prefixes often differ. Require a unique matching library
     # directory and the complete relative file path inside it.
     local=parts(str(path))
@@ -59,14 +59,20 @@ def resolve(config,tv,path):
         if folder and folder in local[:-1]:
             matches.append(item)
     require(len(matches)==1,'No unique matching library folder. Check the connection and folder names.')
-    item=matches[0]
+    return matches[0]
+
+
+def matches_path(path,item,file):
+    rel=file.get('relativePath')
+    if not rel:return False
+    suffix=[parts(item['path'])[-1]]+parts(rel)
+    return parts(str(path))[-len(suffix):]==suffix
+
+
+def resolve(config,tv,path):
+    item=manager_item(config,tv,path)
     files=api(config,'episodefile',{'seriesId':item['id']}) if tv else [item.get('movieFile') or {}]
-    def same(f):
-        rel=f.get('relativePath')
-        if not rel: return False
-        suffix=[parts(item['path'])[-1]]+parts(rel)
-        return local[-len(suffix):]==suffix
-    found=[f for f in files if same(f)]
+    found=[f for f in files if matches_path(path,item,f)]
     require(len(found)==1,'File path does not match. Refresh the title in the media manager and try again.')
     f=found[0]
     title=item['title']
@@ -85,6 +91,63 @@ def resolve(config,tv,path):
 
 def normalized(name):
     return re.sub(r'[\W_]+','',name.casefold())
+
+
+def episode_number(path):
+    """Only match a single, explicit episode. Reject ranges and multi-episode files."""
+    stem=path.stem.replace('_',' ')
+    codes=list(re.finditer(r'(?i)\b(?:s(\d{1,3})e|(\d{1,2})x)(\d{1,4})\b',stem))
+    if not codes:
+        season=re.fullmatch(r'(?i)(?:season|series|s)[ ._-]*(\d+)',path.parent.name)
+        numbers=re.findall(r'(?i)\bep(?:isode)?[ .-]*(\d{1,4})\b',stem)
+        if season and len(numbers)==1 and not re.search(r'\d\s*-\s*\d+\b',stem):
+            return int(season[1]),int(numbers[0])
+    if len(codes)!=1:return None
+    code=codes[0]
+    if re.match(r'(?i)(?:[ ._-]+E\d+|\s*-\s*\d+\b)',stem[code.end():]):return None
+    return int(code[1] or code[2]),int(code[3])
+
+
+def manager_file(config,tv,old,episode):
+    from worker import EXT
+    item=manager_item(config,tv,old)
+    if tv:
+        episodes=api(config,'episode',{'seriesId':item['id']})
+        ids=[e.get('episodeFileId') for e in episodes if (e['seasonNumber'],e['episodeNumber'])==episode]
+        if len(ids)!=1 or not ids[0]:return None
+        require(sum(e.get('episodeFileId')==ids[0] for e in episodes)==1,'Shared episode file.')
+        file=api(config,'episodefile/'+str(ids[0]))
+        require(file['id']==ids[0],'Episode file changed.')
+    else:file=item.get('movieFile')
+    if not file:return None
+    path=old.with_name(file['relativePath'].replace('\\','/').split('/')[-1])
+    if (matches_path(path,item,file) and path.suffix.lower() in EXT and not path.name.startswith('.')
+            and not path.is_symlink() and path.is_file() and path.stat().st_size==file['size']):
+        return path
+
+
+def current_file(config,tv,old):
+    """Resolve a renamed file in the original directory, never a manager-supplied path."""
+    from worker import EXT,SEASON_FOLDER,EPISODE_CODE,EPISODE_NUMBER
+    episode=episode_number(old) if tv else None
+    if config and (not tv or episode):
+        try:
+            path=manager_file(config,tv,old,episode)
+            if path:return path
+        except (ValueError,OSError,http.client.HTTPException,KeyError,TypeError,AttributeError):
+            pass  # Manual imports can appear on disk before the manager knows about them.
+    if not episode:return None
+    def series(path):
+        stem=path.stem.replace('_',' ')
+        code=EPISODE_CODE.search(stem) or EPISODE_NUMBER.search(stem)
+        return normalized(stem[:code.start()]) if code else ''
+    season=SEASON_FOLDER.fullmatch(old.parent.name)
+    matches=[p for p in old.parent.iterdir() if p.suffix.lower() in EXT and not p.name.startswith('.')
+             and episode_number(p)==episode and (season or series(old) and series(p)==series(old))
+             and not re.search(r'(?i)\b(?:sample|trailer|extras?)\b',p.stem.replace('_',' '))
+             and not p.is_symlink() and p.is_file()]
+    require(len(matches)<=1,'Multiple files match this episode. Check the season folder and rescan it.')
+    return matches[0] if matches else None
 
 
 # Only bypass an existing-file decision for an equivalent release. Never
@@ -338,6 +401,7 @@ class Replacements:
 
     def monitor(self,lab):
         # One low-priority verification at a time, without holding the queue lock during I/O.
+        next_audio=0
         while True:
             self.wake.clear()
             with lab.lock:
@@ -345,6 +409,9 @@ class Replacements:
                          PENDING_IMPORT]
             for h in pending:
                 self.verify(lab,h)
+            if time.monotonic()>=next_audio:
+                lab.studio.watch_audio()
+                next_audio=time.monotonic()+60
             self.wake.wait(60)
 
     def verify(self,lab,h):
@@ -384,6 +451,13 @@ class Replacements:
                     'Identical audio' if result['identical'] else 'Standard English audio detected' if result.get('audioStatus')=='standard'
                     else 'No errors detected at checked times'))
             update(status,result)
+            if h.get('healthReview') and h.get('audioIssue'):
+                try:
+                    lab.studio.recheck_audio(str(h['id']),imported=path,expected=before)
+                except (ValueError,OSError,RuntimeError,TypeError,KeyError,IndexError,subprocess.SubprocessError):
+                    # The import verdict stands even if the catalog is busy or already refreshed.
+                    # The background check can retry after a scan or queue job finishes.
+                    pass
         try:
             if prior_result:
                 # Reuse fingerprints only while the imported file is unchanged.

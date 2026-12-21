@@ -20,6 +20,7 @@ import time
 
 import encoders
 import playback
+import replacements
 import worker as w
 
 DEFAULTS=dict(enabled=False,scan=False,enqueue=False,start=False,health=False,folder='',
@@ -99,6 +100,7 @@ class Studio:
         self.db=w.LAB/'health.sqlite'
         self.checks={}
         self.previews={}
+        self.audio_cursor=0
         # Old indexes lack track data. Mark explicit release names for review
         # until the next scan reads the streams, without opening the NAS at boot.
         self.audio_hints={k for k,m in lab.items.items() if 'audioStatus' not in m and
@@ -523,6 +525,84 @@ class Studio:
         if not status and key in self.audio_hints:return 'possible'
         return None
 
+    def recheck_audio(self,key,*,imported=None,expected=None,background=False):
+        """Refresh just one finding. Never transfer a job or its approval to a new file."""
+        lab=self.lab
+        with lab.lock:
+            m=lab.items.get(key)
+            w.check(m and m['available'] and self.audio_issue(key),'Finding changed. Refresh Library Health.')
+            old=w.media_path(m)
+            root=w.media_root(m)
+            tv=m['type']=='TV'
+            config=lab.replacements.config.get('Sonarr' if tv else 'Radarr')
+            w.check(not any(old.is_relative_to(p) for p in lab.storage_roots()),'File is in a storage folder.')
+            if background:
+                # A confirmed import may have arrived during a scan or while the job was in use.
+                for h in lab.history:
+                    if h['id']==m['id'] and h.get('healthReview'):
+                        result=h.get('replacement',{}).get('result')
+                        if result and result.get('file'):
+                            imported=old.with_name(result['file'])
+                            expected=result['signature']
+                        break
+        # Do not hold the coordinator lock over network reads or ffprobe.
+        path=imported or old
+        if not os.path.lexists(path):
+            w.directory(str(old.parent))
+            path=replacements.current_file(None if background else config,tv,old)
+            w.check(path,'Replacement not found. Check the import or rescan the folder.')
+            expected=None
+        w.check(path.parent==old.parent and not any(c in path.name for c in '\r\n\t'),'Invalid replacement location.')
+        signature=w.stamp(path,root)
+        w.check(expected is None or expected==signature[:len(expected)],'Import changed. Try again.')
+        changed=path!=old or signature!=m['signature']
+        if background and (not changed or max(signature[3:])>time.time_ns()-60_000_000_000):return
+        if changed:
+            entry=w.media_entry(path,signature,root,m['type'])
+        else:
+            entry={**m,**w.audio_fields(w.probe(path)[1])}
+            if entry['audioStatus'] not in playback.AUDIO_ISSUES:entry.pop('audioTracks',None)
+        w.check(w.stamp(path,root)==signature and (path==old or not os.path.lexists(old)),
+                'Both copies are present or the file changed. Check the folder and try again.')
+        newkey=str(entry['id'])
+        with lab.lock:
+            w.check(lab.items.get(key) is m and m['available'] and self.audio_issue(key),
+                    'Finding changed. Refresh Library Health.')
+            w.check(not lab.scanner.locked(),'Wait for the library scan to finish and try again.')
+            if changed:
+                ids={entry['id'],m['id']}
+                w.check(not ids.intersection(lab.settings['queue']) and
+                        not any(a['id'] in ids for a in lab.jobs()+list(self.active.values())) and
+                        not (lab.preview and lab.preview['id'] in ids),
+                        'File is queued or in use. Finish or remove its job before rechecking.')
+                w.check(not any(k!=key and v['available'] and w.media_path(v)==path and k!=newkey
+                                for k,v in lab.items.items()),'Library changed. Rescan the folder.')
+                # History and safety copies still reference the old identity.
+                m['available']=False
+                self.pending=deque(k for k in self.pending if k!=key)
+            lab.items[newkey]=entry
+            lab.by_scope={v['scope']:v for v in lab.items.values() if v['available']}
+            lab.catalog_rev=secrets.token_hex(8)
+            lab.save()
+            status=entry['audioStatus']
+            message={'standard':'Standard English audio detected','unknown':'Audio type unconfirmed. Listen to verify.'}
+            lab.events.emit('Info','Library',f"Audio recheck · {message.get(status,'Still flagged')} · {path.name}"[:210])
+            return dict(status=status,file=path.name,changed=changed)
+
+    def watch_audio(self):
+        """Catch manual imports without scanning whole libraries or polling external APIs."""
+        with self.lab.lock:
+            if self.lab.scanner.locked() or not self.data.get('audioGuard',True):return
+            keys=[k for k,m in self.lab.items.items() if m['available'] and self.audio_issue(k)]
+            if not keys:return
+            start=self.audio_cursor%len(keys)
+            batch=(keys[start:]+keys[:start])[:12]
+            self.audio_cursor=start+len(batch)
+        for key in batch:
+            try:self.recheck_audio(key,background=True)
+            except (ValueError,OSError,RuntimeError,KeyError,TypeError,IndexError,subprocess.SubprocessError):
+                continue  # Keep missing, busy and ambiguous findings for the next pass.
+
     def health_job(self,key):
         m=self.lab.items[key]
         checked_file(m)
@@ -546,6 +626,10 @@ class Studio:
         action=b['action']
         if action=='analytics':return self.analytics()
         if action=='audioTracks':return dict(tracks=self.audio_tracks(str(b['id'])))
+        if action=='recheckAudio':
+            try:return self.recheck_audio(str(b['id']))
+            except (OSError,RuntimeError,KeyError,TypeError,IndexError,subprocess.SubprocessError):
+                raise ValueError('Unable to read the file. Check the folder and try again.') from None
         with self.lab.lock:
             if action=='cancelReview':
                 event=self.previews.get(b['preview'])

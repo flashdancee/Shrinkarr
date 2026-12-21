@@ -256,6 +256,37 @@ function reviewAudio(id,getTracks){
  load()
 }
 
+function audioRecheckResult(result){
+ const {status,file}=result
+ if(status==='standard')return replacementNotice('sent','Resolved · Standard English audio detected',file)
+ if(status==='unknown')return replacementNotice('uncertain','Audio type unconfirmed',
+  file+' · The previous flag was cleared. Listen to confirm the language and narration.')
+ return replacementNotice(audioSeverity(status)==='errors'?'error':'uncertain',
+  'Still flagged · '+audioLabels[status],file+' · '+audioReason[status])
+}
+
+async function recheckAudio(id){
+ const panel=document.createElement('dialog')
+ panel.className='replacement'
+ panel.setAttribute('aria-label','Recheck file')
+ panel.innerHTML=`<div class="row"><h2>Recheck file</h2><button type="button">Close</button></div>
+  <p>${studioLabel(catalog[id])}</p><p role="status" aria-atomic="true">${replacementNotice('busy','Checking file','Looking for the current file and reading its audio tracks…')}</p>`
+ panel.querySelector('button').onclick=()=>panel.close()
+ panel.onclose=()=>panel.remove()
+ document.body.append(panel)
+ panel.showModal()
+ const status=panel.querySelector('[role=status]')
+ try{
+  const result=await studioAPI('recheckAudio',{id})
+  status.innerHTML=audioRecheckResult(result)
+  if(!panel.open)toast(audioLabels[result.status]+' · '+result.file)
+  await poll()
+ }catch(e){
+  status.innerHTML=replacementNotice('uncertain','Recheck incomplete',e.message)
+  if(!panel.open)toast(e.message)
+ }
+}
+
 async function libraryHealth(panel){
  const pending=new Map()
  let findings=new Map()
@@ -304,6 +335,7 @@ async function libraryHealth(panel){
    ${r.audioIssue?`<div class="st-tracks" data-tracks="${r.id}">${trackTable(r.audioIssue==='missing'?[]:r.tracks)}</div>`:''}
    <div class="st-actions">${r.error?escapeText(r.error):r.windows.map((v,i)=>`<button data-file="${r.id}" data-index="${i}">${icon('play',14)} ${escapeText(v.kind)} · ≈ ${clock(v.start||0)}</button>`).join('')}
    ${r.audioIssue&&r.audioIssue!=='missing'?`<button data-file="${r.id}" data-index="audio">${icon('play',14)} Review audio</button>`:''}
+   ${r.audioIssue?`<button data-recheck="${r.id}">${icon('scan',15)} Recheck file</button>`:''}
    ${r.audioIssue?`<button data-ignore="${r.id}">Ignore audio flag</button>`:''}
    ${(r.audioIssue||r.windows.length)&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${audioOnly?'No audio flags to review.':d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
    <div class="st-actions">${offset?'<button data-prev>Previous</button>':''}${offset+50<d.issues?'<button data-next>Next</button>':''}</div></section>`
@@ -316,6 +348,7 @@ async function libraryHealth(panel){
   if(!btn)return
   const d=btn.dataset
   try{
+   if(d.recheck)return recheckAudio(d.recheck)
    if(d.file&&d.index==='audio'){
     const row=findings.get(d.file)
     reviewAudio(d.file,()=>getTracks(row))
