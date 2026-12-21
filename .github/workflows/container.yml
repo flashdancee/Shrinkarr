@@ -1,4 +1,4 @@
-name: Test and publish container
+name: Test, publish container and release
 on:
   workflow_dispatch:
   push:
@@ -35,7 +35,7 @@ jobs:
             refs/heads/dev) tag=dev ;;
             refs/heads/main) tag=latest ;;
             refs/tags/*)
-              [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]
+              python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
               tag="$GITHUB_REF_NAME" ;;
             *) exit 1 ;;
           esac
@@ -80,6 +80,9 @@ jobs:
               echo "Branch advanced. Skipping obsolete build." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
+          else
+            # Annotated tags resolve to a tag object and a peeled commit.
+            git ls-remote --exit-code origin "$GITHUB_REF" "$GITHUB_REF^{}" | cut -f1 | grep -Fx "$GITHUB_SHA"
           fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
@@ -90,3 +93,43 @@ jobs:
           docker push "$IMAGE:$TAG"
           docker buildx imagetools inspect "$IMAGE:$TAG"
           echo "Published \`$IMAGE:$TAG\` and \`$IMAGE:sha-$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare release notes and verified source archive
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          base="Shrinkarr-$GITHUB_REF_NAME"
+          git archive --format=tar.gz --prefix="$base/" -o "$base.tar.gz" "$GITHUB_SHA"
+          sha256sum "$base.tar.gz" > "$base.tar.gz.sha256"
+          sha256sum -c "$base.tar.gz.sha256"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if existing=$(gh release view "$tag" --json isDraft,url); then
+            if [[ $(jq -r .isDraft <<< "$existing") == true ]]; then
+              echo "::error::Review the existing draft for $tag before retrying."
+              exit 1
+            fi
+            echo "Already published $(jq -r .url <<< "$existing")" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          flags=()
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" --verify-tag --title "Shrinkarr $tag" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+            "Shrinkarr-$tag.tar.gz" "Shrinkarr-$tag.tar.gz.sha256" | tee -a "$GITHUB_STEP_SUMMARY"

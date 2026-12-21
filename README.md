@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/flashdancee/Shrinkarr/releases/latest"><strong>Latest release</strong></a> ·
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
   <a href="#docker-compose-on-linux"><strong>Docker Compose</strong></a> ·
   <a href="#encoding"><strong>Encoders</strong></a> ·
@@ -26,6 +27,10 @@
 | :--- | :--- | :--- |
 | [![Library sorted by title with estimated savings](docs/images/library.png)](docs/images/library.png) | [![Profile cards and hardware encoder availability](docs/images/profiles.png)](docs/images/profiles.png) | [![Two active workers and three waiting titles](docs/images/queue.png)](docs/images/queue.png) |
 | Filter by resolution, bitrate or codec. Expand a show to choose episodes. | Detect hardware and set separate defaults for movies and shows. | Track each encode, combined FPS and estimated finish time. |
+
+## What's new in [v1.2.2](https://github.com/flashdancee/Shrinkarr/releases/tag/v1.2.2)
+
+Library Health now sends each worker its next metadata check as soon as it finishes a file. Follow each worker’s speed over the last 30 seconds and limit how many workers can read from your NAS at once. [Upgrade the coordinator and workers together](docs/guide.md#upgrades-and-rollback) to use the faster checks across the pool.
 
 ## Your first encode
 
@@ -49,18 +54,18 @@
 
 ## Docker Compose on Linux
 
-Docker Compose on Linux amd64 is the supported installation. A CPU is sufficient. Download [compose.yaml](compose.yaml) and [compose.registry.yaml](compose.registry.yaml) into the same directory. The [public image](https://github.com/flashdancee/Shrinkarr/pkgs/container/shrinkarr) works without a GitHub login. Replace the media path below and run the commands from that directory.
+Docker Compose on Linux amd64 is the supported installation. A CPU is sufficient. Download [compose.yaml](https://raw.githubusercontent.com/flashdancee/Shrinkarr/v1.2.2/compose.yaml) and [compose.registry.yaml](https://raw.githubusercontent.com/flashdancee/Shrinkarr/v1.2.2/compose.registry.yaml) into the same directory, or extract the [v1.2.2 source archive](https://github.com/flashdancee/Shrinkarr/releases/download/v1.2.2/Shrinkarr-v1.2.2.tar.gz). The [public image](https://github.com/flashdancee/Shrinkarr/pkgs/container/shrinkarr) works without a GitHub login. Replace the media path below and run the commands from that directory.
 
 ```bash
 mkdir -p data
 export JT_UID="$(id -u)" JT_GID="$(id -g)"
 export JT_MEDIA_PATH=/absolute/path/to/media
-export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=v1.1.2
+export JT_IMAGE=ghcr.io/flashdancee/shrinkarr JT_TAG=v1.2.2
 docker compose -f compose.yaml -f compose.registry.yaml up -d --no-build
 docker compose -f compose.yaml -f compose.registry.yaml exec transcodes cat /app/data/.lab/setup-code
 ```
 
-The last command shows the one-time code for a fresh installation. This example pins v1.1.2. Use [`latest` for the stable channel or `dev` for testing](docs/guide.md#container-images). Keep test data separate. To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
+The last command shows the one-time code for a fresh installation. This example pins v1.2.2. Save the variables above in your private Compose `.env` as literal values without `export` to reuse them. The [`latest` image follows successful builds of `main`](docs/guide.md#container-images) and can include changes since the last numbered release. Use `dev` for testing. Keep test data separate. To build from a full source checkout, set the same media path and user IDs and run `docker compose up -d --build` with the base file alone.
 
 Compose mounts media read-only and keeps settings, logs and output under `./data/`. The optional [LAN configuration](docs/guide.md#private-dashboard-access) allows one private IPv4 subnet. The default remains local-only.
 

@@ -4,11 +4,23 @@
 
 ## v1.2.2 — 2026-12-21
 
-### Changed
+### Highlights since v1.0
+
+- **Library Health** checks metadata, samples playback or decodes entire files. Schedule checks by folder and date, skip unchanged files and review the last 50 runs.
+- **Audio review** flags missing or descriptive-only tracks. Listen to individual tracks, request replacements through Sonarr or Radarr and recheck imported files.
+- **Quality Lab** compares two to four profiles on the same SDR scenes with VMAF and blind playback.
+- **Analytics** shows savings by title, worker and encoder, accounting for archived originals and safety copies.
+- **Automation** can scan and queue matching files on a schedule. It starts disabled and lets you preview the rules first.
+
+### Changed in v1.2.2
 
 - Metadata checks dispatch the next file immediately. Updated workers wake when assigned work and probe each health check file once.
 - Library Health graphs show rolling 30-second metadata throughput, including time spent waiting for work.
 - Limit concurrent health workers per manual, queued or scheduled scan. Existing schedules continue to use all available nodes.
+
+### Upgrading from v1.0
+
+Wait for the queue to finish and back up your data directory. Use Docker Compose on Linux amd64 for the coordinator and workers. The desktop launcher has been removed. Worker protocol 1 still supports ordinary encodes, but update every worker for distributed metadata and sample checks. The first library rescan can take longer while it reads missing audio tags.
 
 ## v1.2.1 — 2026-12-21
 

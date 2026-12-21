@@ -8,7 +8,20 @@ Open a pull request from `dev` to `main` when the development build is ready. Re
 
 GitHub Actions tests pull requests without publishing. On pushes to `dev`, `main` and version tags, passing tests and Compose checks allow the container job to run in the public repository. It checks a fresh install before publishing to GHCR. The [image tags](guide.md#container-images) distinguish the two branches and individual versions.
 
-After checking the stable build, create a new annotated version tag on that exact commit, for example `v1.1.0`. Push the tag and verify the matching image. Never move an existing release tag. Publish the GitHub release using the changelog entry and a checksum of the attached archive.
+## Publish a version
+
+1. Use a dated heading such as `## v1.2.2 — 2026-12-21` in the changelog. Include upgrade notes in that section. Update the README and guide examples to match. Preview the notes with `python3 .github/scripts/release_notes.py v1.2.2`, substituting the intended version.
+2. Complete the checks below and confirm the image for the exact commit on `main` passed the container workflow. Tag that commit once. Substitute the new version and reviewed commit ID.
+
+```bash
+git tag -a vX.Y.Z REVIEWED_COMMIT_ID -m "Shrinkarr vX.Y.Z"
+git push origin refs/tags/vX.Y.Z
+```
+
+3. Watch [GitHub Actions](https://github.com/flashdancee/Shrinkarr/actions). A version tag triggers tests and checks the tag against `SOFTWARE` and a single dated changelog section. Stable tags also require matching Compose version examples in the README and user guide. After the container tests and GHCR publication succeed, the release job publishes those notes, a tracked source archive and its SHA-256 checksum using the built-in Actions token. Branch pushes only update container channels. No additional connection from a Shrinkarr installation is needed.
+4. Verify the [release](https://github.com/flashdancee/Shrinkarr/releases), check the downloads with `sha256sum -c Shrinkarr-vX.Y.Z.tar.gz.sha256` and compare the image digest with the tested commit image. For a transient failure rerun failed jobs. An existing published release is left intact. Inspect any draft and its assets before retrying. Never move a published tag.
+
+For prereleases use a separate tag and changelog entry such as `v1.2.3-rc.1` with `SOFTWARE='1.2.3'`. The release job marks these as prereleases and keeps the previous stable release as Latest.
 
 ## Prepare a source snapshot
 
