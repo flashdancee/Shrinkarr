@@ -5,13 +5,25 @@
 <h1 align="center">Shrinkarr</h1>
 
 <p align="center">
-  Find the biggest files in your media library, compare quality, and make smaller MKV copies.<br>
-  Run a single Docker container or share a queue across multiple Docker hosts.
+  Find the biggest files in your media library, compare quality, and make smaller copies.
+  Pick a quality profile and apply it selectively across your library.
+  CPU profiles use Constant Rate Factor (CRF) to keep visual quality consistent as the bitrate varies from scene to scene.
+</p>
+
+<p align="center">
+  Shrinkarr flags audio and video errors detected during encoding.
+  <strong>Library Health</strong> also checks for missing audio and files with only descriptive audio.
+  Request replacement episodes and movies through the Sonarr and Radarr APIs.
+</p>
+
+<p align="center">
+  Run a single Docker container or distribute the work across multiple Docker hosts.
 </p>
 
 <p align="center">
   <a href="https://github.com/flashdancee/Shrinkarr/releases/latest"><strong>Latest release</strong></a> ·
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
+  <a href="#library-health"><strong>Library Health</strong></a> ·
   <a href="#docker-compose-on-linux"><strong>Docker Compose</strong></a> ·
   <a href="#encoding"><strong>Encoders</strong></a> ·
   <a href="docs/guide.md#encoder-workers"><strong>Encoder workers</strong></a> ·
@@ -27,6 +39,14 @@
 | :--- | :--- | :--- |
 | [![Library sorted by title with estimated savings](docs/images/library.png)](docs/images/library.png) | [![Profile cards and hardware encoder availability](docs/images/profiles.png)](docs/images/profiles.png) | [![Two active workers and three waiting titles](docs/images/queue.png)](docs/images/queue.png) |
 | Filter by resolution, bitrate or codec. Expand a show to choose episodes. | Detect hardware and set separate defaults for movies and shows. | Track each encode, combined FPS and estimated finish time. |
+
+## Library Health
+
+Check your library for corruption and unintended audio tracks without re-encoding or changing your files. Run a [read-only check](docs/guide.md#library-health) on demand or schedule idle workers to check recent additions.
+
+- **Find missing or descriptive-only audio.** A Metadata check reads track labels and flags. If the only English track includes audio description, Shrinkarr flags the file for review. A standard English track alongside a descriptive track is fine. [Review audio](docs/guide.md#descriptive-audio) lets you switch tracks and listen to the same scene. Untagged narration can go undetected.
+- **Check for playback errors.** Sample checks six short clips per file. Deep decodes the entire video and every audio track. During normal encodes, Shrinkarr also records decoder warnings so you can compare the original and encoded clips near the affected timestamps.
+- **Request a replacement.** For eligible MKV files, [choose a release](#replacement-requests) through Sonarr for an episode or Radarr for a movie. Shrinkarr rechecks the imported file. For manual imports, select **Recheck file** to refresh an audio flag.
 
 ## What's new in [v1.2.2](https://github.com/flashdancee/Shrinkarr/releases/tag/v1.2.2)
 
@@ -45,10 +65,9 @@ Library Health now sends each worker its next metadata check as soon as it finis
 
 [Choose artwork sources](docs/guide.md#optional-artwork) in Settings. Shrinkarr can use TMDB, Jellyfin, video frames, or any combination.
 
-## Compare, check and automate
+## Compare quality, track savings and automate
 
 - [Quality Lab](docs/guide.md#quality-lab) compares two to four profiles on matching scenes with VMAF and blind playback.
-- [Library Health](docs/guide.md#library-health) schedules read-only metadata, sample or deep checks on idle workers. Limit checks by folder and date added.
 - [Analytics](docs/guide.md#analytics) tracks storage savings and accounts for archived originals.
 - [Automation](docs/guide.md#automation) offers scheduled scans and queue rules. It starts disabled.
 
@@ -98,17 +117,18 @@ from the coordinator, plus its API key. Test and save each connection separately
 Only configure this on a trusted dashboard. Anyone with dashboard access can
 request downloads. Keys stay in the coordinator's private data directory.
 
+For a flagged file, open **Library Health → Needs review → Find replacement**.
 For a completed Archive & replace job with playback warnings, open History →
 Job details → Request replacement. Searching does not download anything.
 Shrinkarr matches the library folder name and relative filename even when
 container mount prefixes differ. Refresh the title in Sonarr or Radarr if its
-file record is stale. Single episodes only. Multi-episode files and packs are
+file record is stale. Choose a single episode or movie. Multi-episode files and packs are
 excluded. Check the release title carefully since damaged releases can be
 reposted under other names. Choices expire after five minutes.
 
-Confirming a release first copies the current encode to a separate
-`shrinkarr-<job>-pre-replacement.mkv` file beside the archived original and
-verifies its checksum. This requires archive space for one additional encode.
+When you confirm a release, Shrinkarr saves a safety copy of the current file
+in the configured archive and verifies its checksum. Leave enough space for
+the entire file, especially when replacing an original from Library Health.
 Shrinkarr then requests that specific release from the media manager. Check
 Activity there for download and import results, including manual import if
 required. If a request times out, check Activity before retrying elsewhere.
@@ -124,7 +144,9 @@ since different packages can contain identical audio.
 For up to 24 hours after a request, the coordinator checks the manager for a
 new file about once a minute. The imported file must match the episode or movie
 and be visible in the same directory. Use **Check import now** to resume checks.
-History and Logs show whether decoding produced warnings around the recorded
+For an audio flag, Shrinkarr checks the imported tracks for standard English
+audio and updates Library Health. For playback warnings, History and Logs
+show whether decoding produced warnings around the recorded
 times and whether SHA-256 hashes of the first compressed audio tracks match.
 The hashes cover the complete first audio streams, so checking large files
 can take time and read significant data from network storage. A clean spot
