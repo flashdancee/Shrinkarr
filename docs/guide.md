@@ -392,11 +392,40 @@ Preview clips expire on discard, the next test, restart or after an hour.
 
 ### Library Health
 
-Run **Check new & changed** to skip files already checked, or **Full check**
-to repeat every check. Refresh the Library index first if the files changed.
-Each node reads an entire video and its audio streams. Normal jobs interrupt
-checks and the unfinished files restart once the queue is idle. A failed or
-timed-out check needs another attempt. Checks can flag decoder errors, missing
+Use **Next scan** to check all indexed folders or select a show, season or
+other indexed folder. Clearing the folder field selects all folders.
+
+- **Metadata** reads audio tags and checks for missing audio.
+- **Sample** also decodes six 10-second clips spread across the file, or the
+  full file for videos up to a minute long. Errors between clips can go undetected.
+- **Deep** decodes the entire video and all audio tracks. Choose All time and
+  turn off skipping to repeat the previous Full check.
+
+**Added to library** uses the time Shrinkarr first indexed each file. Choose
+the last 24 hours, 7, 30 or 90 days, or enter a rolling window of 1–3,650 days.
+Replacements get a new date. Older entries without a recorded date stay out
+of timed scans unless you include them. All time includes undated files.
+Unchanged files with an equal or deeper successful report are skipped by
+default. A lighter check cannot clear a deeper playback warning.
+
+**Schedule checks** has its own on/off switch. Choose daily, Sunday or the
+first of the month and a start time in the displayed coordinator time zone.
+Turning it on saves the displayed rule. Save schedule also works while off.
+Turning it off keeps the saved settings and lets the active scan finish.
+A missed run waits for the next idle opportunity. Multiple missed runs
+collapse into one. The schedule uses the current index, so use Library or
+Automation to discover new files first. Existing Automation health rules
+stay in place until you save a dedicated schedule or disable the old action.
+
+Use Pause to return unfinished files to the scan or Stop to end it. One
+additional scan can wait behind the active one. Scan history keeps the last
+50 summaries. The pre-scan estimate uses previous runs at the selected
+depth. During a run the estimate uses completed files per active hour.
+Update remote workers to 1.2.0 or newer for Metadata, Sample and live speed
+reports. Older health-capable workers can still perform Deep checks.
+
+Normal jobs interrupt checks and the unfinished files restart once the queue
+is idle. A failed or timed-out check needs another attempt. Checks can flag decoder errors, missing
 audio, large video timestamp jumps or an unexpectedly short video stream.
 Some glitches leave no decoder warnings. Click a timestamp to review playback.
 
@@ -464,8 +493,8 @@ file sizes and cannot measure physical free space, hard links or deduplication.
 ### Automation
 
 All scheduled actions start off. Pick one scanned folder, set the daily
-window in coordinator time and choose the actions. The health option covers
-the entire indexed library. **Preview matches** uses the current index.
+window in coordinator time and choose the actions. Health checks have
+a separate schedule under **Library Health**. **Preview matches** uses the current index.
 It does not run scans, queue files or start encodes. Profile overrides on
 individual titles and series take priority over the schedule.
 

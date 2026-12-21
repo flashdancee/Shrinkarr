@@ -241,3 +241,123 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(len(list(self.s.matches(self.c))),1)
         self.s.checks['1']=dict(audioStatus='standard',windows=[])
         self.assertEqual(len(list(self.s.matches(self.c))),2)
+
+    def test_health_dates_folder_and_depth(self):
+        from health import PLAN
+        now=time.time()
+        self.lab.items['1'].update(path='Series/Season 1/episode.mkv',addedAt=now-4*86400)
+        self.lab.items['2'].update(path='Series/Season 10/episode.mkv')
+        def count(**kw):
+            return self.s.request(dict(action='healthPlan',plan=dict(PLAN,**kw)))['count']
+        self.assertEqual(count(days=1),0)
+        self.assertEqual(count(days=7),1)
+        self.assertEqual(count(days=30,include=True),2)
+        self.assertEqual(count(days=0,folder=str(w.MEDIA/'Series/Season 1')),1)
+        for bad in [dict(days=-1),dict(days=True),dict(days=3651),dict(depth='fast'),dict(folder='/')]:
+            with self.assertRaises(ValueError):count(**bad)
+        self.s.checks['1']=dict(depth='metadata',windows=[])
+        self.assertEqual(count(depth='metadata'),0)
+        self.assertEqual(count(depth='sample'),1)
+        self.s.checks['1'].update(depth='sample')
+        self.assertEqual(count(depth='deep'),1)
+        self.assertEqual(count(depth='sample'),0)
+        self.assertEqual(count(depth='sample',skip=False),1)
+
+    def test_dedicated_schedule_survives_restart_and_toggle(self):
+        from health import SCHEDULE,PLAN
+        c=dict(SCHEDULE,enabled=True,at='01:15',repeat='weekly',plan=dict(PLAN,days=0))
+        for item in self.lab.items.values():item['root']=str(w.ROOT/'external')
+        self.lab.save()
+        self.assertFalse(self.s.schedule_info()['schedule']['enabled'])
+        self.s.set_schedule(c,self.now)
+        s=w.Lab().studio
+        self.assertEqual(s.schedule_info()['nextRun'],'2026-01-04 01:15')
+        self.assertFalse(s.data['config']['enabled'])
+        s.tick_health(datetime(2026,1,4,1,14))
+        self.assertFalse(s.scanning)
+        s.lab.running=True
+        s.tick_health(datetime(2026,1,4,1,15))
+        self.assertFalse(s.scanning)
+        s.lab.running=False
+        now=datetime(2026,1,4,1,16)
+        s.tick_health(now)
+        self.assertEqual(list(s.pending),['1','2'])
+        self.assertEqual(s.run['source'],'Scheduled')
+        self.assertEqual(s.schedule_info()['nextRun'],'2026-01-11 01:15')
+        s.automate(now)
+        self.assertTrue(s.scanning)
+        s.set_schedule(dict(c,enabled=False),now)
+        self.assertTrue(s.scanning)
+        s.finish_health('Stopped')
+        s=w.Lab().studio
+        self.assertEqual(s.schedule_info()['schedule'],dict(c,enabled=False))
+        s.tick_health(datetime(2026,1,12))
+        self.assertFalse(s.scanning)
+        self.assertEqual(s.data['healthRuns'][0]['status'],'Stopped')
+        self.assertFalse(s.lab.settings['queue'])
+
+    def test_schedule_validation_and_rollover(self):
+        from health import SCHEDULE,next_run
+        for bad in [dict(at='24:00'),dict(at='3am'),dict(enabled=1),dict(repeat='always'),dict(plan={})]:
+            with self.assertRaises(ValueError):self.s.set_schedule(dict(SCHEDULE,**bad),self.now)
+        self.assertEqual(next_run(SCHEDULE,self.now),datetime(2026,1,2,2).timestamp())
+        self.assertEqual(next_run(dict(SCHEDULE,repeat='monthly'),self.now),datetime(2026,2,1,2).timestamp())
+
+    def test_paused_queued_and_old_workers(self):
+        from health import PLAN
+        p=dict(PLAN,days=0)
+        self.s.request(dict(action='check',plan=p))
+        self.s.request(dict(action='pauseHealth',paused=True))
+        self.s.dispatch()
+        self.assertFalse(self.s.active)
+        self.s.request(dict(action='queueHealth',plan=dict(p,depth='deep')))
+        self.s.request(dict(action='pauseHealth',paused=False))
+        self.lab.pool.config['local']=False
+        self.lab.pool.live['old']={'studio':True}
+        with patch.object(self.s,'nodes',return_value=['old']),patch.object(self.lab.pool,'online',return_value=True),patch.object(studio.threading,'Thread') as launch:
+            self.lab.pool.workers['old']=dict(name='Worker',enabled=True)
+            self.s.dispatch()
+            launch.assert_not_called()
+            self.s.finish_health('Stopped')
+            self.s.tick_health(self.now)
+            self.assertEqual(self.s.run['source'],'Queued')
+            self.s.dispatch()
+            launch.assert_called_once()
+            self.assertEqual(self.s.active['old']['depth'],'deep')
+
+    def test_lighter_scan_keeps_playback_findings(self):
+        from health import merge_result
+        old=dict(windows=[dict(kind='video',start=14,end=15)])
+        for depth in ['sample','metadata']:
+            merged=merge_result(old,dict(depth=depth,windows=[],audioStatus='only'))
+            self.assertEqual(merged['windows'],old['windows'])
+            self.assertEqual(merged['depth'],'deep')
+            self.assertEqual(merged['audioStatus'],'only')
+        self.assertEqual(merge_result(old,dict(depth='deep',windows=[]))['windows'],[])
+
+    def test_sample_clips_and_metadata(self):
+        with patch.object(w,'probe',return_value=(1200,dict(audioStatus='standard'))),patch.object(
+                studio.playback,'locate',return_value={}) as locate,patch('builtins.print'):
+            self.assertEqual(studio.diagnose(Path('fixture'),'metadata')['audioStatus'],'standard')
+            locate.assert_not_called()
+            studio.diagnose(Path('fixture'),'sample')
+            self.assertEqual([x.kwargs['clip'] for x in locate.call_args_list],[(i*200+95,10) for i in range(6)])
+
+    def test_fresh_scan_keeps_original_added_date_and_undated_entries(self):
+        w.MEDIA.mkdir(exist_ok=True)
+        path=w.MEDIA/'fixture.mkv'
+        path.write_bytes(b'original')
+        with patch.object(w,'probe',return_value=(120,dict(codec_name='h264',height=720,width=1280))):
+            self.lab.scan()
+            key=next(k for k,m in self.lab.items.items() if m['available'])
+            self.assertGreater(self.lab.items[key]['addedAt'],0)
+            for added in [42,None]:
+                self.lab.items[key]['addedAt']=added
+                ready,errors=self.lab.collect(w.MEDIA,False,{},fresh=True)
+                self.assertEqual(errors,0)
+                self.assertEqual(ready[key].get('addedAt'),added)
+            path.write_bytes(b'new version')
+            ready,errors=self.lab.collect(w.MEDIA,False,{},fresh=True)
+            self.assertEqual(errors,0)
+            self.assertNotIn(key,ready)
+            self.assertGreater(next(iter(ready.values()))['addedAt'],42)

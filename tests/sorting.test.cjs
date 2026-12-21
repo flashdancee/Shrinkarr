@@ -402,12 +402,11 @@ test('descriptive audio review needs no synthetic error timestamp',()=>{
 test('library health surfaces metadata findings before a playback scan',async()=>{
  const run=load()
  run(fs.readFileSync(path.join(__dirname,'../live/studio.js'),'utf8'))
- await run(`const healthPanel={isConnected:true}
- catalog[0].path='Episode <Test>.mkv'
- studioAPI=async()=>({active:[],total:1,checked:0,issues:1,remaining:0,audioGuard:true,audioCount:1,
+ await run(`catalog[0].path='Episode <Test>.mkv'
+ const healthData=({active:[],total:1,checked:0,issues:1,remaining:0,audioGuard:true,audioCount:1,
   rows:[{id:'0',audioIssue:'only',windows:[],tracks:[{language:'eng',codec:'aac',channels:2,default:true,kind:'Descriptive',reason:'Title <Descriptive>'}]}]})
- libraryHealth(healthPanel)`)
- const html=run('healthPanel.innerHTML')
+ const reviewHtml=healthReview(healthData)`)
+ const html=run('reviewHtml')
  assert.match(html,/Descriptive audio only/)
  assert.match(html,/Episode &lt;Test&gt;.mkv/)
  assert.match(html,/Find replacement/)
@@ -423,4 +422,16 @@ test('library health surfaces metadata findings before a playback scan',async()=
  assert.doesNotMatch(html,/<Descriptive>/)
  assert.match(html,/Ignore audio flag/)
  assert.doesNotMatch(html,/Invalid Date|undefined|00:00:00/)
+})
+
+test('health planner offers scheduling, date windows and safe folder names',()=>{
+ const run=load()
+ run(fs.readFileSync(path.join(__dirname,'../live/studio.js'),'utf8'))
+ const html=run("healthPlanner({active:[],total:10,checked:1,issues:0,folders:['<Library>']})")
+ assert.match(html,/Schedule checks/)
+ assert.match(html,/role="switch" aria-checked="false"/)
+ assert.match(html,/&lt;Library&gt;/)
+ for(const days of [0,1,7,30,90,-1])assert.ok(html.includes('data-days="'+days+'"'))
+ for(const depth of ['metadata','sample','deep'])assert.ok(html.includes('data-depth="'+depth+'"'))
+ assert.equal(run('healthDuration(716400)'),'8d 7h')
 })

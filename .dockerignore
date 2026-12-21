@@ -33,5 +33,6 @@
 !live/login.js
 
 !studio.py
+!health.py
 !live/studio.js
 !live/studio.css

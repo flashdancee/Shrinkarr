@@ -108,19 +108,24 @@ def retained(lines):
     return report
 
 
-def locate(path, kinds, expected=None):
+def locate(path, kinds, expected=None, *, clip=None, progress=None):
     """Decode only the affected streams to a null sink. No temporary media."""
     audio = bool(kinds - {'video'})
     video = bool(kinds - {'audio'})
     args = ['nice', '-n', '19', 'ffmpeg', '-nostdin', '-hide_banner', '-nostats',
             '-loglevel', 'repeat+level+info', '-protocol_whitelist', 'file',
             '-threads', '1', '-i', str(path), '-filter_threads', '1']
+    offset=0
+    if clip:
+        offset,duration=clip
+        args[args.index('-i'):args.index('-i')]=['-ss',str(offset),'-t',str(duration)]
     if audio:
         args += ['-map', '0:a?', '-af', 'ashowinfo']
     if video:
         args += ['-map', '0:V:0?', '-vf', 'showinfo=checksum=0']
     report = {}
     pts = {}
+    mark=0
     with subprocess.Popen([*args, '-f', 'null', '-'], stdout=subprocess.DEVNULL,
                           stderr=subprocess.PIPE, text=True, errors='replace') as proc:
         timer = threading.Timer(3600, proc.kill)
@@ -135,9 +140,13 @@ def locate(path, kinds, expected=None):
                         if expected and stream=='video' and stream in pts and abs(seconds-pts[stream])>3:
                             observe(report,'timestamp discontinuity',pts[stream])
                         pts[stream]=seconds
+                        if progress and stream=='video' and seconds-mark>=10:
+                            progress(seconds)
+                            mark=seconds
                 elif '[error]' in line or '[warning]' in line or '[fatal]' in line:
                     kind = 'audio' if AUDIO.search(line) else 'video' if VIDEO.search(line) else None
                     at=pts.get(kind, max(pts.values(), default=None))
+                    if at is not None:at+=offset
                     observe(report, line, at)
                     if expected and ('[error]' in line or '[fatal]' in line) and not DAMAGE.search(line):
                         observe(report,'error decoding media',at)
@@ -145,8 +154,8 @@ def locate(path, kinds, expected=None):
             if expected:
                 if rc or 'video' not in pts: raise ValueError('Incomplete decode')
                 if 'audio' not in pts: report.setdefault('windows',[]).append(dict(kind='no audio',start=0,end=0))
-                if pts['video']+3<expected:
-                    report.setdefault('windows',[]).append(dict(kind='short video',start=pts['video'],end=pts['video']))
+                if pts['video']+min(3,expected*.5)<expected:
+                    report.setdefault('windows',[]).append(dict(kind='short video',start=offset+pts['video'],end=offset+pts['video']))
             elif rc: raise ValueError('Playback check failed')
         finally:
             timer.cancel()

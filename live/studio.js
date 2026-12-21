@@ -9,7 +9,10 @@ async function studioAPI(action,fields={}){
 
 function studioView(name){
  const root=$('#page')
- if(root.firstElementChild?.dataset.studio===name&&name==='Automation')return
+ if(root.firstElementChild?.dataset.studio===name&&['Library Health','Automation'].includes(name)){
+  root.firstElementChild.refreshHealth?.()
+  return
+ }
  root.innerHTML=`<div class="studio" data-studio="${name}"><p>Loading…</p></div>`
  const panel=root.firstElementChild
  const views={'Quality Lab':qualityLab,'Library Health':libraryHealth,Automation:automationView,Analytics:analyticsView}
@@ -287,6 +290,77 @@ async function recheckAudio(id){
  }
 }
 
+const healthModes={
+ metadata:['Metadata','profiles','Read track tags to flag missing or descriptive-only audio.'],
+ sample:['Sample','scan','Check tags and decode six 10-second clips. Glitches between clips can slip through.'],
+ deep:['Deep','wave','Check tags and decode the entire video and all audio tracks.']
+}
+const healthDays=[0,1,7,30,90]
+const healthRange=n=>!n?'All time':n===1?'Last 24h':'Last '+n+' days'
+const healthDuration=s=>s==null?'Waiting for timing data':s<60?Math.ceil(s)+' sec':s<3600?Math.ceil(s/60)+' min':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m':Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h'
+const healthCount=n=>n.toLocaleString()
+const healthSummary=p=>[healthModes[p.depth][0],p.folder?escapeText(p.folder):'All folders',healthRange(p.days),p.include&&p.days?'Including undated':'',p.skip?'Skip checked':'Repeat all matches'].filter(Boolean).join(' · ')
+
+function healthBanner(d){
+ const r=d.run, active=d.active, n=d.allIssues??d.issues
+ const pct=r&&r.total?100*r.done/r.total:0
+ const phase=d.paused?'Paused':active.length?'Running':'Waiting for idle workers'
+ const wave=Array.from({length:28},(_,i)=>`<path d="M0 ${48+i*2} C115 ${130-i*2} 168 ${-46+i*4.3} 265 ${50+i*1.4} S386 ${110-i*4.3} 455 ${53-i*.7} S536 ${10+i*3.8} 600 ${50+i}"/>`).join('')
+ const last=d.recentRuns?.[0]
+ const progress=r?`<div class="st-actions"><b>${healthCount(r.done)} of ${healthCount(r.total)} files checked</b><strong>${pct.toFixed(1)}%</strong></div>
+ <div class="meter" role="progressbar" aria-label="Health check" aria-valuenow="${pct.toFixed(1)}"><div style="width:${pct}%"></div></div>`:''
+ const workers=active.map((a,i)=>{
+  const rates=a.speeds||[], max=Math.max(1,...rates)
+  const points=rates.map((v,j)=>[100*j/(rates.length-1||1),22-20*v/max].join(',')).join(' ')
+  return `<div style="--node:${['#61caff','#b8a1ff','#5ee3b8','#ff9877'][i%4]}"><b>${icon('pc',15)} ${escapeText(a.worker)}</b>
+  <div class="row">${rates.length?rates.at(-1).toFixed(1)+(r?.plan.depth==='metadata'?' files/min':'×'):'Measuring…'}
+  ${rates.length>1?`<svg aria-hidden="true" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points="${points}" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>`:''}</div>
+  <small>${studioLabel(catalog[a.id])}</small></div>`
+ }).join('')
+ return `<div class="lh-hero">
+ <svg class="lh-wave" viewBox="0 0 600 124" preserveAspectRatio="none" aria-hidden="true">${wave}</svg>
+ <div class="st-actions"><span class="lh-kicker">${icon('pulse')} ${r?healthModes[r.plan.depth][0]+' check':'Read-only checks'} <span class="lh-status ${!d.paused&&active.length?'on':''}">${r?phase:'Idle'}</span></span>
+ ${r?`<div class="st-actions"><button data-hpause>${d.paused?icon('play',14)+' Resume':icon('pause',14)+' Pause'}</button><button data-stop>${icon('stop',14)} Stop</button></div>`:''}</div>
+ <h2>${r?escapeText(r.plan.folder.split('/').pop()||'All folders'):last?'Last scan · '+escapeText(last.status):'Ready to check your library'}</h2>
+ <p>${r?healthRange(r.plan.days)+' · '+r.source+' · '+active.length+' active':last?healthSummary(last.plan):'Choose a scan depth and folder below.'} · Transcodes take priority</p>
+ ${progress}
+ ${studioStats([...(r?[[icon('library',15)+' Remaining',healthCount(d.remaining)],[icon('speed',15)+' Files per hour',d.rate&&active.length?healthCount(Math.round(d.rate)):'—'],[icon('clock',15)+' Est. time left',d.rate&&active.length?healthDuration(d.remaining*3600/d.rate):'—']]:[['Indexed',healthCount(d.total)],['Health reports',healthCount(d.checked)],['Last scan',last?healthCount(last.done)+' files':'—']]),[icon('alert',15)+' Needs review',healthCount(n)]])}
+ </div>${workers?`<div class="lh-workers">${workers}</div>`:''}
+ ${d.upNext?`<div class="lh-next st-actions"><span>Up next · ${healthSummary(d.upNext)}</span><button data-remove>Remove</button></div>`:''}`
+}
+
+function healthPlanner(d){
+ const folders=d.folders||[]
+ return `<div class="card lh-top" data-hbanner>${healthBanner(d)}</div>
+ <div class="lh-between st-actions">
+ <div class="lh-tabs st-actions">${[['plan','scan','Next scan'],['review','alert','Needs review'],['history','history','Scan history']].map(([id,symbol,name])=>`<button data-htab="${id}" aria-pressed="${id==='plan'}">${icon(symbol,16)} ${name} ${id==='review'?'<b data-hcount>'+d.issues+'</b>':''}</button>`).join('')}</div>
+ <button data-htab="schedule" aria-pressed="false">${icon('clock',16)} Schedule checks <b data-hstatus></b></button></div>
+ <section class="card st-box lh-plan" data-hview="plan">
+ <div data-recurrence hidden>
+ <div class="lh-between st-actions"><div><h2>Schedule health checks</h2><p data-hdue></p></div>
+ <button role="switch" aria-checked="false" data-switch></button></div>
+ <div class="st-actions lh-when"><label>Repeat<select id="hRepeat"><option value="daily">Daily</option><option value="weekly">Every Sunday</option><option value="monthly">First of the month</option></select></label>
+ <label>Start time<input id="hAt" type="time" required></label><small>Coordinator time · ${escapeText(d.zone||'')} · The date window moves with each run.</small></div>
+ <p>Only indexed files are checked. Schedule a quick library scan in Automation to discover new files.</p></div>
+ <div class="lh-modes" role="group" aria-label="Scan depth">${Object.entries(healthModes).map(([key,[name,symbol,body]])=>`<button data-depth="${key}"><span>${icon(symbol,17)} ${name}</span><small>${body}</small></button>`).join('')}</div>
+ <div class="lh-fields">
+ <label>${icon('folder',16)} Folder<input id="hFolder" list="hFolders" placeholder="All folders" autocomplete="off"><datalist id="hFolders">${folders.map(path=>`<option value="${escapeText(path)}"></option>`).join('')}</datalist></label>
+ <div><span>${icon('clock',16)} Added to library</span><div class="lh-dates" role="group" aria-label="Added to library">
+ ${[...healthDays,-1].map(n=>`<button data-days="${n}">${n<0?'Custom':n===0||n===1?healthRange(n):n+' days'}</button>`).join('')}
+ </div><label id="hCustom" hidden>Within the last <input id="hDays" type="number" min="1" max="3650" value="14" required> days</label></div>
+ </div>
+ <div class="st-actions"><label><input type="checkbox" id="hSkip">Skip unchanged files checked at this depth or deeper</label><label id="hUndated"><input type="checkbox" id="hInclude">Include files with no added date</label></div>
+ <small>Added means first seen by Shrinkarr. Replacements get a new date. <span data-unknown></span></small>
+ <small data-compat></small>
+ <div class="lh-foot lh-between st-actions"><div role="status"><strong data-estimate></strong><small data-reason></small></div><button class="primary" data-hsubmit></button></div>
+ </section>
+ <section class="card st-box" data-hview="history" hidden></section>`
+}
+
+function healthHistory(d){
+ return '<h2>Recent health checks</h2>'+(d.recentRuns?.map(r=>`<div class="lh-history"><div><b>${new Date(r.at).toLocaleString()} · ${r.source} · ${r.status}</b><small>${healthSummary(r.plan)}</small></div>
+ <span>${healthCount(r.done)} / ${healthCount(r.total)} files</span><span>${r.flagged} flagged · ${r.failed} incomplete</span><span>${healthDuration(r.seconds)}</span></div>`).join('')||'<p>Completed and stopped scans will appear here.</p>')
+}
 async function libraryHealth(panel){
  const pending=new Map()
  let findings=new Map()
@@ -303,52 +377,161 @@ async function libraryHealth(panel){
  async function fillTracks(rows,seq){
   for(const row of rows){
    if(!row.audioIssue||row.tracks||row.audioIssue==='missing')continue
-   if(!panel.isConnected||seq!==generation)return
+   if(!panel.isConnected||seq!==generation||view!=='review')return
    const box=panel.querySelector('[data-tracks="'+row.id+'"]')
    try{box.innerHTML=trackTable(await getTracks(row))}
    catch{box.textContent='Could not read tracks. Select Review audio to retry.'}
   }
  }
- let offset=0,audioOnly=false
- async function refresh(action='health',full=false){
+ let offset=0,audioOnly=false,view='plan',info,seqPlan=0,previewTimer,timer,valid=false,fetching=false
+ const find=q=>panel.querySelector(q)
+ const once={depth:'sample',folder:'',days:7,skip:true,include:false}
+ let draft,plan=once,day=7
+ function syncSchedule(){
+  const c=info.schedule,on=c.enabled
+  const status=find('[data-hstatus]')
+  status.textContent=info.legacy?'Automation':on?'On':'Off'
+  status.classList.toggle('on',on)
+  const toggle=find('[data-switch]')
+  toggle.setAttribute('aria-checked',String(on))
+  toggle.textContent=on?'On · Turn off':'Off · Turn on'
+  find('[data-hdue]').textContent=info.legacy?'The existing Automation health rule will be replaced when you save.':
+    on?'Next run · '+info.nextRun+' '+info.zone+' · Turning off leaves active checks running.':'Scheduling is off. Save your settings or turn on to save and enable.'
+  find('[data-hsubmit]').textContent=view==='schedule'?'Save schedule':info.running?info.upNext?'Update next scan':'Queue next scan':'Start check'
+ }
+ function preview(){
+  const ticket=++seqPlan
+  clearTimeout(previewTimer)
+  valid=false
+  const action=find('[data-hsubmit]'), label=find('[data-estimate]'), reason=find('[data-reason]')
+  action.disabled=true
+  const custom=day===-1
+  find('#hCustom').hidden=!custom
+  find('#hUndated').hidden=day===0
+  plan.days=custom?Number(find('#hDays').value):day
+  plan.folder=find('#hFolder').value
+  plan.skip=find('#hSkip').checked
+  plan.include=find('#hInclude').checked&&day!==0
+  for(const b of panel.querySelectorAll('[data-depth]'))b.setAttribute('aria-pressed',String(b.dataset.depth===plan.depth))
+  for(const b of panel.querySelectorAll('[data-days]'))b.setAttribute('aria-pressed',String(+b.dataset.days===day))
+  find('[data-compat]').textContent=info.needsUpdate&&plan.depth!=='deep'?'Only updated nodes handle Metadata and Sample. '+info.needsUpdate+' older worker(s) can still run Deep checks.':''
+  find('[data-unknown]').textContent=''
+  reason.textContent=''
+  if(custom&&!find('#hDays').validity.valid){label.textContent='Enter 1 to 3,650 whole days.';return}
+  if(plan.folder&&!info.folders.includes(plan.folder)){label.textContent='Choose an indexed folder or clear for all folders.';return}
+  label.textContent='Counting matching files…'
+  previewTimer=setTimeout(async()=>{
+   try{
+    const p=await studioAPI('healthPlan',{plan})
+    if(ticket!==seqPlan||!panel.isConnected)return
+    valid=true
+    action.disabled=fetching||(!p.count&&view!=='schedule')
+    label.textContent=healthCount(p.count)+(p.count===1?' file':' files')+' to check'+(p.estimate?' · ~'+healthDuration(p.estimate):'')
+    reason.textContent=(view==='schedule'?'If run now · ':'')+healthCount(p.skipped)+' already checked and skipped'+(p.estimate||!p.count?'':' · Estimate after first run')
+    find('[data-unknown]').textContent=p.unknown?healthCount(p.unknown)+' undated files '+(plan.include?'included.':'excluded.'):''
+   }catch(e){if(ticket===seqPlan)label.textContent=e.message}
+  },160)
+ }
+ function openView(name){
+  if(view==='schedule'){
+   draft.at=find('#hAt').value
+   draft.repeat=find('#hRepeat').value
+  }
+  view=name
+  for(const b of panel.querySelectorAll('[data-htab]'))b.setAttribute('aria-pressed',String(b.dataset.htab===view))
+  for(const el of panel.querySelectorAll('[data-hview]'))el.hidden=el.dataset.hview!==(view==='schedule'?'plan':view)
+  if(view==='review')return
+  if(view==='history')return
+  find('[data-recurrence]').hidden=view!=='schedule'
+  if(view==='schedule'){
+   draft??={...info.schedule,plan:{...info.schedule.plan}}
+   find('#hAt').value=draft.at
+   find('#hRepeat').value=draft.repeat
+  }
+  plan=view==='schedule'?draft.plan:once
+  day=healthDays.includes(plan.days)?plan.days:-1
+  find('#hFolder').value=plan.folder
+  find('#hSkip').checked=plan.skip
+  find('#hInclude').checked=plan.include
+  if(day===-1)find('#hDays').value=plan.days
+  syncSchedule()
+  preview()
+ }
+ async function saveSchedule(toggle){
+  const off=toggle&&info.schedule.enabled
+  if(!off&&(!valid||!find('#hAt').reportValidity())){
+   toast('Check the folder, date window and time first.')
+   return
+  }
+  const schedule=off?{...info.schedule,enabled:false}:{enabled:toggle||info.schedule.enabled,repeat:find('#hRepeat').value,at:find('#hAt').value,plan}
+  const data=await studioAPI('healthSchedule',{schedule})
+  Object.assign(info,data)
+  syncSchedule()
+  toast(off?'Health schedule turned off':schedule.enabled?'Health schedule saved · On':'Health schedule saved · Off')
+ }
+ async function refresh(action='health',extra={}){
+  clearTimeout(timer)
   const seq=++generation
-  const d=await studioAPI(action,{offset,full,audioOnly})
+  const revision=catalogRev
+  const d=await studioAPI(action,{offset,audioOnly,folders:!info||info.rev!==revision,...extra})
   if(!panel.isConnected||seq!==generation)return
+  const first=!info,changed=info&&info.running!==d.running,foldersUpdated=!!d.folders
+  d.folders??=info?.folders||[]
+  d.rev=revision
+  info=d
   findings=new Map(d.rows.map(r=>[String(r.id),r]))
-  panel.innerHTML=studioHero(icon('pulse')+'  READ-ONLY SCAN',d.running?d.active.length?'Checking playback':'Waiting for idle encoders':'Library health',
-   'Decode video and audio without changing your files. Normal queue jobs take priority. Unchanged files are skipped unless you run a full check.',
-   studioStats([['Indexed',d.total],['Playback checked',d.checked],['Needs review',d.issues],['Remaining',d.remaining]]))+
-   `<section class="card st-box"><div class="st-actions">${d.running?'<button data-stop>Stop checks</button>':'<button class="primary" data-check>Check new & changed</button><button data-all>Full check</button>'}
-   <a href="#automation">Schedule checks →</a></div>
-   ${d.active.map(r=>`<p>${escapeText(r.worker)} · ${studioLabel(catalog[r.id])}</p>`).join('')}
-   <div class="st-audio-rule">
-    <div><h3>Descriptive audio</h3><p>Flag missing audio or descriptive-only tracks and hold flagged files out of Automation. English is the preferred language.</p>
-    ${d.audioGuard&&d.unprobed?`<p>Rescan the library to read audio tags for ${d.unprobed.toLocaleString()} older entries. Automation skips them until checked.</p>`:''}</div>
-    <button data-guard aria-pressed="${d.audioGuard}">${d.audioGuard?'Enabled · Turn off':'Disabled · Turn on'}</button>
-   </div>
-   <div class="st-actions"><h2>Needs review</h2>
-   ${d.audioGuard?`<button data-audio aria-pressed="${audioOnly}">${audioOnly?'Show all findings':'Audio flags · '+d.audioCount}</button>`:''}
-   ${d.audioIgnored?`<button data-restore>Restore ignored audio flags (${d.audioIgnored})</button>`:''}</div>
-   ${d.rows.map(r=>`<article class="st-issue ${r.audioIssue?audioSeverity(r.audioIssue):''}"><div><strong>${studioLabel(catalog[r.id])}</strong>
-   ${r.audioIssue?`<div>${audioBadge(r.audioIssue)}</div><p>${audioReason[r.audioIssue]}</p><p>${escapeText(catalog[r.id].path.split('/').pop())}</p>`:''}
-   ${r.at?`<p>${escapeText(r.worker)} · ${new Date(r.at).toLocaleString()}</p>`:''}</div>
-   ${r.audioIssue?`<div class="st-tracks" data-tracks="${r.id}">${trackTable(r.audioIssue==='missing'?[]:r.tracks)}</div>`:''}
-   <div class="st-actions">${r.error?escapeText(r.error):r.windows.map((v,i)=>`<button data-file="${r.id}" data-index="${i}">${icon('play',14)} ${escapeText(v.kind)} · ≈ ${clock(v.start||0)}</button>`).join('')}
-   ${r.audioIssue&&r.audioIssue!=='missing'?`<button data-file="${r.id}" data-index="audio">${icon('play',14)} Review audio</button>`:''}
-   ${r.audioIssue?`<button data-recheck="${r.id}">${icon('scan',15)} Recheck file</button>`:''}
-   ${r.audioIssue?`<button data-ignore="${r.id}">Ignore audio flag</button>`:''}
-   ${(r.audioIssue||r.windows.length)&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${audioOnly?'No audio flags to review.':d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
-   <div class="st-actions">${offset?'<button data-prev>Previous</button>':''}${offset+50<d.issues?'<button data-next>Next</button>':''}</div></section>`
-  fillTracks(d.rows,seq)
-  if(d.running)setTimeout(()=>{if(panel.isConnected&&seq===generation)refresh().catch(e=>toast(e.message))},2200)
+  const review=healthReview(d,offset,audioOnly)
+  if(first){
+   panel.innerHTML=healthPlanner(d)+'<section class="card st-box" data-hview="review" hidden>'+review+'</section>'
+   find('.lh-plan').oninput=e=>{if(e.target.id!=='hRepeat'&&e.target.id!=='hAt')preview()}
+   openView('plan')
+  }else{
+   if(foldersUpdated)find('#hFolders').innerHTML=d.folders.map(path=>`<option value="${escapeText(path)}"></option>`).join('')
+   find('[data-hbanner]').innerHTML=healthBanner(d)
+   find('[data-hcount]').textContent=d.allIssues??d.issues
+   if(view==='review'||action!=='health'||changed){
+    const reviewPanel=find('[data-hview="review"]')
+    if(reviewPanel.lastReview!==review){
+     reviewPanel.innerHTML=review
+     reviewPanel.lastReview=review
+    }
+    if(view==='review')fillTracks(d.rows,seq)
+   }
+   syncSchedule()
+   if(changed||foldersUpdated||action!=='health')preview()
+  }
+  find('[data-hview="history"]').innerHTML=healthHistory(d)
+  timer=setTimeout(()=>{if(panel.isConnected&&seq===generation)refresh().catch(e=>toast(e.message))},d.running?2600:15000)
  }
  let generation=0
  panel.onclick=async e=>{
   const btn=e.target.closest('button')
   if(!btn)return
   const d=btn.dataset
+  if(d.htab){
+   openView(d.htab)
+   if(view==='review')refresh().catch(err=>toast(err.message))
+   return
+  }
+  if(d.depth){plan.depth=d.depth;preview();return}
+  if(d.days){day=+d.days;preview();if(day===-1)find('#hDays').focus();return}
+  if(fetching)return
+  fetching=true
   try{
-   if(d.recheck)return recheckAudio(d.recheck)
+   if('switch'in d||('hsubmit'in d&&view==='schedule')){
+    btn.disabled=true
+    try{await saveSchedule('switch'in d)}finally{btn.disabled=false}
+    return
+   }
+   if('hsubmit'in d){
+    if(!valid)return
+    btn.disabled=true
+    await refresh(info.running?'queueHealth':'check',{plan})
+    return
+   }
+   if('hpause'in d)return await refresh('pauseHealth',{paused:!info.paused})
+   if('remove'in d)return await refresh('removeHealth')
+   if(d.recheck){await recheckAudio(d.recheck);return await refresh()}
    if(d.file&&d.index==='audio'){
     const row=findings.get(d.file)
     reviewAudio(d.file,()=>getTracks(row))
@@ -368,11 +551,38 @@ async function libraryHealth(panel){
     if('ignore'in d)await studioAPI('ignoreAudio',{id:d.ignore})
     if('restore'in d)await studioAPI('restoreAudio')
     offset='prev'in d?Math.max(0,offset-50):'next'in d?offset+50:0
-    await refresh('stop'in d?'cancel':'check'in d||'all'in d?'check':'health','all'in d)
+    await refresh('stop'in d?'cancel':'health')
    }
-  }catch(e){toast(e.message)}
+  }catch(e){
+   toast(e.message)
+   if(panel.isConnected)refresh().catch(()=>{})
+  }finally{
+   fetching=false
+  }
  }
  await refresh()
+ panel.refreshHealth=()=>{if(!fetching)refresh().catch(e=>toast(e.message))}
+}
+
+function healthReview(d,offset=0,audioOnly=false){
+ return `   <div class="st-audio-rule">
+    <div><h3>Descriptive audio</h3><p>Flag missing audio or descriptive-only tracks and hold flagged files out of Automation. English is the preferred language.</p>
+    ${d.audioGuard&&d.unprobed?`<p>Rescan the library to read audio tags for ${d.unprobed.toLocaleString()} older entries. Automation skips them until checked.</p>`:''}</div>
+    <button data-guard aria-pressed="${d.audioGuard}">${d.audioGuard?'Enabled · Turn off':'Disabled · Turn on'}</button>
+   </div>
+   <div class="st-actions"><h2>Needs review</h2>
+   ${d.audioGuard?`<button data-audio aria-pressed="${audioOnly}">${audioOnly?'Show all findings':'Audio flags · '+d.audioCount}</button>`:''}
+   ${d.audioIgnored?`<button data-restore>Restore ignored audio flags (${d.audioIgnored})</button>`:''}</div>
+   ${d.rows.map(r=>`<article class="st-issue ${r.audioIssue?audioSeverity(r.audioIssue):''}"><div><strong>${studioLabel(catalog[r.id])}</strong>
+   ${r.audioIssue?`<div>${audioBadge(r.audioIssue)}</div><p>${audioReason[r.audioIssue]}</p><p>${escapeText(catalog[r.id]?.path.split('/').pop()||'')}</p>`:''}
+   ${r.at?`<p>${escapeText(r.worker)} · ${new Date(r.at).toLocaleString()}</p>`:''}</div>
+   ${r.audioIssue?`<div class="st-tracks" data-tracks="${r.id}">${trackTable(r.audioIssue==='missing'?[]:r.tracks)}</div>`:''}
+   <div class="st-actions">${r.error?escapeText(r.error):r.windows.map((v,i)=>`<button data-file="${r.id}" data-index="${i}">${icon('play',14)} ${escapeText(v.kind)} · ≈ ${v.start==null?'Time unavailable':clock(v.start)}</button>`).join('')}
+   ${r.audioIssue&&r.audioIssue!=='missing'?`<button data-file="${r.id}" data-index="audio">${icon('play',14)} Review audio</button>`:''}
+   ${r.audioIssue?`<button data-recheck="${r.id}">${icon('scan',15)} Recheck file</button>`:''}
+   ${r.audioIssue?`<button data-ignore="${r.id}">Ignore audio flag</button>`:''}
+   ${(r.audioIssue||r.windows.length)&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${audioOnly?'No audio flags to review.':d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
+   <div class="st-actions">${offset?'<button data-prev>Previous</button>':''}${offset+50<d.issues?'<button data-next>Next</button>':''}</div>`
 }
 
 async function analyticsView(panel){
@@ -417,7 +627,8 @@ async function automationView(panel){
  'Run once per window in coordinator time. Overnight windows are supported. Jobs already encoding can finish after the window closes.',
  `<div class="st-actions">${toggle('enabled','Enable automation')}<p>${escapeText(status)}</p></div>`)+
  `<section class="card st-box"><h2>Window & actions</h2><div class="st-fields">${choice('folder','Scanned folder',folders.map(v=>[v,v]))}${choice('begin','From',hours)}${choice('end','Until',hours)}</div>
- <div class="st-options">${toggle('scan','Quick scan this folder')+toggle('health','Check new & changed files across the library')+toggle('enqueue','Queue matching files')+toggle('start','Start copies automatically')}</div>
+ <div class="st-options">${toggle('scan','Quick scan this folder')+(c.health?toggle('health','Legacy health checks across the library'):'<input hidden name="health" type="checkbox">')+toggle('enqueue','Queue matching files')+toggle('start','Start copies automatically')}</div>
+ <p><a href="#library-health">Schedule checks in Library Health →</a></p>
  <p>Auto-start requires separate copies and an empty queue. Archive & replace and Sonarr or Radarr downloads always require your approval.</p></section>
  <section class="card st-box"><h2>Queue rules</h2><div class="st-fields">${choice('kind','Media type',[['All','All titles'],['TV','Shows'],['Movie','Movies']])}
  ${choice('height','Minimum source',[[0,'Any resolution'],[720,'720p'],[1080,'1080p'],[2160,'2160p']])}

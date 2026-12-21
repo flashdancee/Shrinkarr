@@ -92,7 +92,7 @@ class Agent:
     def poll(self,**fields):
         protected=[fields['job']] if fields.get('job') else []
         body=dict(session=self.session,version=VERSION,software=SOFTWARE,revision=REVISION,
-                  metrics=metrics(),codecs=self.codecs,studio=True,
+                  metrics=metrics(),codecs=self.codecs,studio=True,healthModes=True,
                   storage=self.storage.inspect(protected),cleaned=self.cleaned,**fields)
         return self.send(json.dumps(body).encode(),{'Content-Type':'application/json'})
 

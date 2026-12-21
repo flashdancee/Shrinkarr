@@ -31,7 +31,7 @@ work=root/'.lab'
 work.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=work) as tmp:
     lab=Path(tmp)
-    for file in ('LICENSE','studio.py','dashboard_auth.py','replacements.py','playback.py','tuning.py','scratch.py','resources.py','pool.py','app_events.py','delivery.py','server.py','encoders.py','artwork.py','worker.py','engine.sh','run.sh'):
+    for file in ('LICENSE','studio.py','health.py','dashboard_auth.py','replacements.py','playback.py','tuning.py','scratch.py','resources.py','pool.py','app_events.py','delivery.py','server.py','encoders.py','artwork.py','worker.py','engine.sh','run.sh'):
         shutil.copy2(root/file,lab/file)
     shutil.copytree(root/'live',lab/'live')
     (lab/'web/assets').mkdir(parents=True)

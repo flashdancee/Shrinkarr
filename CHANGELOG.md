@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v1.2.0 — 2026-12-21
+
+### Added
+
+- Library Health now has its own opt-in schedule with daily, weekly and monthly checks. Turn it off without losing the rule.
+- Choose Metadata, Sample or Deep, filter by indexed folder and date added, skip existing checks, and queue a follow-up scan.
+- Track progress, worker speeds, remaining time and the last 50 runs. Older workers still support Deep checks. Update workers for the new scan modes and live speed reporting.
+
 ## v1.1.5 — 2026-12-21
 
 ### Added

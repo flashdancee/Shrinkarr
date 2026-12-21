@@ -13,7 +13,7 @@ EXPOSE 8765
 FROM runtime AS app
 COPY --from=scorer /ffmpeg /usr/local/bin/ffmpeg-vmaf
 RUN ffmpeg-vmaf -hide_banner -filters | grep -q ' libvmaf '
-COPY studio.py LICENSE dashboard_auth.py replacements.py playback.py tuning.py scratch.py agent.py pool.py resources.py app_events.py delivery.py worker.py server.py artwork.py encoders.py engine.sh run.sh ./
+COPY health.py studio.py LICENSE dashboard_auth.py replacements.py playback.py tuning.py scratch.py agent.py pool.py resources.py app_events.py delivery.py worker.py server.py artwork.py encoders.py engine.sh run.sh ./
 COPY live/ live/
 COPY web/assets/ web/assets/
 ARG JT_REVISION=""

@@ -19,6 +19,7 @@ import threading
 import time
 
 import encoders
+from health import Health, DEPTHS, merge_result
 import playback
 import replacements
 import worker as w
@@ -37,7 +38,9 @@ def window(c,now):
 
 def task_command(spec,src,args,seconds):
     if spec['task']=='health':
-        return ['nice','-n','19',sys.executable,'-E','-s',str(w.ROOT/'studio.py'),str(src)]
+        depth=spec.get('depth','deep')
+        w.check(depth in DEPTHS)
+        return ['nice','-n','19',sys.executable,'-E','-s',str(w.ROOT/'studio.py'),str(src),depth]
     at=spec['offset']
     w.check(spec['task']=='sample' and type(at) is int and 0<=at<=seconds-6)
     p=spec['profile']
@@ -86,7 +89,7 @@ def validate_report(data):
     return [dict(kind=v['kind'],start=v['start'],end=v['end']) for v in windows]
 
 
-class Studio:
+class Studio(Health):
     def __init__(self,lab,ledger):
         self.lab=lab
         self.ledger=ledger if ledger is not None else {}
@@ -109,13 +112,11 @@ class Studio:
             with closing(sqlite3.connect(self.db)) as db:
                 self.checks={k:json.loads(v) for k,v in db.execute('SELECT id, report FROM checks')}
         self.active={}
-        self.pending=deque()
+        self.init_health()
         for h in lab.history:
             for r in h.get('priorReplacements',[])+[h.get('replacement')]:
                 if r and r.get('backup') and r['backup'] not in self.data.setdefault('backups',[]):
                     self.data['backups'].append(r['backup'])
-        self.scanning=False
-        self.scheduled=False
         self.bench=None
         self.clips={}
         self.expires=0
@@ -190,12 +191,23 @@ class Studio:
         src=checked_file(m)
         p=a['profile']
         spec=dict(task=a['task'],profile=p,index=a['index'],minimum=0,tune=False,scope='file',offset=offset)
+        def progress(line):
+            if line.startswith('health-speed '):
+                try:rate=float(line.split()[1])
+                except (ValueError,IndexError):return
+                if 0<rate<100000:a['speed']=round(rate,2)
+        if a['task']=='health':spec['depth']=a.get('depth','deep')
         if a['worker']:
-            rc=self.lab.pool.run(a,src,out,spec,lambda line:None)
+            rc=self.lab.pool.run(a,src,out,spec,progress)
         else:
             args=w.engine_args(src,p,a['index'],False,0,m['min']*60,False,True,0,'file',self.lab.hardware)
             cmd=task_command(spec,src,args,m['min']*60)
-            with subprocess.Popen(cmd,cwd=out.parent,start_new_session=True,stdout=subprocess.DEVNULL) as proc:
+            with subprocess.Popen(cmd,cwd=out.parent,start_new_session=True,text=True,
+                                  stdout=subprocess.PIPE if a['task']=='health' else subprocess.DEVNULL) as proc:
+                if proc.stdout:
+                    def read_speed():
+                        for line in proc.stdout:progress(line)
+                    threading.Thread(target=read_speed,daemon=True).start()
                 deadline=time.monotonic()+(3700 if a['task']=='health' else 300)
                 while proc.poll() is None:
                     if a['cancelled'] or time.monotonic()>deadline:
@@ -301,7 +313,7 @@ class Studio:
 
     def check_one(self,a,m):
         key=str(m['id'])
-        result=dict(worker=a['machine'],at=int(time.time()*1000),windows=[])
+        result=dict(worker=a['machine'],depth=a.get('depth','deep'),at=int(time.time()*1000),windows=[])
         try:
             with tempfile.TemporaryDirectory(dir=w.JOBS) as d:
                 out=Path(d)/'result.mkv'
@@ -320,45 +332,55 @@ class Studio:
                 if self.scanning:self.pending.appendleft(key)
             else:
                 before=self.audio_issue(key)
-                self.checks[key]=result
+                merged=merge_result(self.checks.get(key),result.copy())
+                self.checks[key]=merged
+                if self.run:self.health_result(a,m,result)
                 if before!=self.audio_issue(key):
                     self.lab.catalog_rev=secrets.token_hex(8)
                     self.lab.rev=secrets.token_hex(8)
-                try:
-                    with closing(sqlite3.connect(self.db,timeout=1)) as db, db:
-                        db.execute('CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, report TEXT NOT NULL)')
-                        db.execute('INSERT OR REPLACE INTO checks VALUES (?,?)',(key,json.dumps(result)))
-                except sqlite3.Error:
-                    self.lab.events.emit('Warning','Library','Could not save health results. Check coordinator storage.',throttle=True)
+                self.store_report(key,merged)
 
-    def health(self,full=False,scheduled=False):
-        w.check(not self.scanning and not self.active and not self.bench,'Diagnostics are already running.')
-        self.scheduled=scheduled
-        storage=self.lab.storage_roots()
-        self.pending=deque(k for k,m in self.lab.items.items() if m['available'] and
-                           not any(w.media_path(m).is_relative_to(p) for p in storage) and
-                           (full or k not in self.checks or self.checks[k].get('error') or
-                            m.get('meta')==2 and not self.audio_status(k)))
-        self.scanning=bool(self.pending)
+    def store_report(self,key,report):
+        try:
+            with closing(sqlite3.connect(self.db,timeout=1)) as db, db:
+                db.execute('CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, report TEXT NOT NULL)')
+                db.execute('INSERT OR REPLACE INTO checks VALUES (?,?)',(key,json.dumps(report)))
+        except sqlite3.Error:
+            self.lab.events.emit('Warning','Library','Could not save health results. Check coordinator storage.',throttle=True)
 
     def dispatch(self):
-        if self.bench or self.lab.jobs() or self.lab.running or self.lab.scan_info['running']:return
-        if not self.pending and not self.active:self.scanning=False
+        if not self.scanning:return
+        now=time.monotonic()
+        if not self.paused and (self.active or self.run.get('busy')):
+            self.run['seconds']+=now-self.ticked
+        self.ticked=now
+        self.run['busy']=False
+        if self.paused or self.bench or self.lab.jobs() or self.lab.running or self.lab.scan_info['running']:return
+        if not self.pending and not self.active:
+            self.finish_health('Completed')
+            return
+        depth=self.run['plan']['depth']
         # Rotate past titles outside a worker's mount without repeatedly
         # walking the entire library while all nodes are occupied.
         pool=self.lab.pool
         seats=int(pool.config['local'])+sum(pool.online(k) and pool.live[k].get('studio',False)
+                                          and (depth=='deep' or pool.live[k].get('healthModes',False))
                                           and v['enabled'] for k,v in pool.workers.items())
         for _ in range(min(200,len(self.pending))):
             if len(self.active)>=seats:break
             key=self.pending.popleft()
             m=self.lab.items.get(key)
-            if not m or not m['available']:continue
-            wid=next((n for n in self.nodes(m,'x265') if n not in self.active),None)
+            if not m or not m['available'] or any(w.media_path(m).is_relative_to(p) for p in self.lab.storage_roots()):
+                self.run['total']-=1
+                continue
+            wid=next((n for n in self.nodes(m,'x265') if n not in self.active and
+                      (not n or depth=='deep' or pool.live[n].get('healthModes'))),None)
             if wid is None:
                 self.pending.append(key)
                 continue
             a=self.reserve(wid,m,'health',w.initial()['profiles'][0],0)
+            self.run['busy']=True
+            a.update(depth=depth,started=time.monotonic())
             threading.Thread(target=self.check_one,args=(a,m),daemon=True).start()
 
     def audio_tracks(self,key):
@@ -452,10 +474,7 @@ class Studio:
             self.lab.running=False
             self.auto_ids.clear()
         if self.scheduled and self.scanning:
-            self.scanning=False
-            self.pending.clear()
-            for a in self.active.values():
-                if a['task']=='health':a['cancelled']=True
+            self.finish_health('Window closed')
         self.batch=None
 
     def automate(self,now):
@@ -481,7 +500,7 @@ class Studio:
             w.check(scan is lab.scan_info and scan['message']=='Scan complete' and not scan['errors'],
                     'Scheduled scan incomplete. No files queued.')
         else:return
-        if c['health']:self.health(scheduled=True)
+        if c['health'] and not self.scanning:self.health(scheduled=True)
         rows=list(self.matches(c)) if c['enqueue'] else []
         empty=not lab.settings['queue']
         if rows:
@@ -508,7 +527,9 @@ class Studio:
             with self.lab.lock:
                 try:
                     if self.clips and time.monotonic()>self.expires:self.discard()
-                    self.automate(datetime.now())
+                    now=datetime.now()
+                    self.automate(now)
+                    self.tick_health(now)
                     if self.scanning:self.dispatch()
                 except Exception as e:
                     self.stop_auto()
@@ -516,7 +537,7 @@ class Studio:
                     self.lab.events.emit('Warning','Queue',self.data['status'],throttle=True)
 
     def audio_status(self,key):
-        return self.lab.items[key].get('audioStatus') or self.checks.get(key,{}).get('audioStatus')
+        return self.checks.get(key,{}).get('audioStatus') or self.lab.items[key].get('audioStatus')
 
     def audio_issue(self,key):
         if not self.data.get('audioGuard',True) or key in self.data.get('audioIgnored',{}):return None
@@ -579,7 +600,11 @@ class Studio:
                                 for k,v in lab.items.items()),'Library changed. Rescan the folder.')
                 # History and safety copies still reference the old identity.
                 m['available']=False
+                if self.run and key in self.pending:self.run['total']-=1
                 self.pending=deque(k for k in self.pending if k!=key)
+            if newkey==key and key in self.checks:
+                self.checks[key]['audioStatus']=entry['audioStatus']
+                self.store_report(key,self.checks[key])
             lab.items[newkey]=entry
             lab.by_scope={v['scope']:v for v in lab.items.values() if v['available']}
             lab.catalog_rev=secrets.token_hex(8)
@@ -642,6 +667,7 @@ class Studio:
                     if action=='dry':
                         rows=list(self.matches(c))
                         return dict(rows=rows[:100],count=len(rows),gb=sum(r['gb'] for r in rows))
+                    w.check(not c['health'] or self.data['config']['health'],'Schedule checks in Library Health.')
                     self.stop_auto()
                     self.data['config']=c.copy()
                     self.save()
@@ -660,27 +686,25 @@ class Studio:
                 self.lab.catalog_rev=secrets.token_hex(8)
                 self.lab.rev=secrets.token_hex(8)
                 return dict(ok=True)
-            if action in ('check','cancel','health'):
-                if action=='check':self.health(b.get('full') is True)
-                if action=='cancel':
-                    self.scanning=False
-                    self.pending.clear()
-                    for a in self.active.values():
-                        if a['task']=='health':a['cancelled']=True
+            if action in ('check','cancel','health','pauseHealth','queueHealth','removeHealth','healthPlan','healthSchedule'):
+                response=self.health_action(action,b)
+                if response is not None:return response
                 checks=self.checks
                 keys=[k for k,m in self.lab.items.items() if m['available']]
                 done=[k for k in keys if k in checks]
                 audio={k:s for k in keys if (s:=self.audio_issue(k))}
                 issues=list(audio)+[k for k in done if k not in audio and (checks[k].get('error') or checks[k]['windows'])]
+                total_issues=len(issues)
                 if b.get('audioOnly'):issues=list(audio)
                 offset=b.get('offset',0)
                 w.integer(offset,0,10**8)
-                active=[dict(worker=a['machine'],id=a['id']) for a in self.active.values() if a['task']=='health']
-                return dict(running=self.scanning,total=len(keys),checked=len(done),issues=len(issues),active=active,
+                return dict(**self.health_info(),total=len(keys),checked=len(done),issues=len(issues),
+                            allIssues=total_issues,
+                            folders=self.folders()[1] if b.get('folders') else None,
+                            needsUpdate=sum(self.lab.pool.online(k) and not v.get('healthModes') for k,v in self.lab.pool.live.items()),
                             audioGuard=self.data.get('audioGuard',True),audioCount=len(audio),
                             audioIgnored=len(self.data.get('audioIgnored',{})),
                             unprobed=sum(not self.audio_status(k) for k in keys),
-                            remaining=len(self.pending)+len(active),
                             rows=[dict(id=k,audioIssue=audio.get(k),tracks=self.lab.items[k].get('audioTracks'),
                                        **checks.get(k,dict(windows=[]))) for k in issues[offset:offset+50]])
             if action=='compare':self.compare(b)
@@ -692,9 +716,29 @@ class Studio:
                         clips=list(self.clips),runs=self.data['runs'])
 
 
-if __name__=='__main__':
-    path=Path(sys.argv[1])
+def diagnose(path,depth):
     seconds,video=w.probe(path)
-    report=playback.locate(path,{'audio','video'},seconds)
+    start=time.monotonic()
+    def progress(position):
+        print('health-speed',position/max(.001,time.monotonic()-start),flush=True)
+    report={}
+    if depth=='deep' or (depth=='sample' and seconds<=60):
+        report=playback.locate(path,{'audio','video'},seconds,progress=progress)
+    elif depth=='sample':
+        for i in range(6):
+            offset=(i+.5)*seconds/6-5
+            part=playback.locate(path,{'audio','video'},10,clip=(offset,10))
+            progress((i+1)*10)
+            for warning in part.get('windows',[]):
+                if warning not in report.setdefault('windows',[]):
+                    if len(report['windows'])<playback.LIMIT:report['windows'].append(warning)
+                    else:report['truncated']=True
+            if part.get('truncated'):report['truncated']=True
+    else:w.check(depth=='metadata')
     report['audioStatus']=video['audioStatus']
+    return report
+
+
+if __name__=='__main__':
+    report=diagnose(Path(sys.argv[1]),sys.argv[2] if len(sys.argv)>2 else 'deep')
     with open('result.mkv','x') as f:json.dump(report,f)

@@ -43,7 +43,7 @@
 ## Compare, check and automate
 
 - [Quality Lab](docs/guide.md#quality-lab) compares two to four profiles on matching scenes with VMAF and blind playback.
-- [Library Health](docs/guide.md#library-health) checks playback on idle workers. Review flagged timestamps before requesting replacements.
+- [Library Health](docs/guide.md#library-health) schedules read-only metadata, sample or deep checks on idle workers. Limit checks by folder and date added.
 - [Analytics](docs/guide.md#analytics) tracks storage savings and accounts for archived originals.
 - [Automation](docs/guide.md#automation) offers scheduled scans and queue rules. It starts disabled.
 

@@ -15,7 +15,7 @@ import encoders
 import scratch
 
 VERSION=1  # Wire protocol. Compatible releases can run together.
-SOFTWARE='1.1.5'
+SOFTWARE='1.2.0'
 REVISION=os.getenv('JT_REVISION','')
 if not re.fullmatch('[0-9a-f]{40}',REVISION):
     REVISION=''
@@ -181,6 +181,7 @@ class Pool:
             if not r or now-r['seen']>=OFFLINE:
                 self.lab.events.emit('Info','Workers',self.workers[wid]['name']+' connected · '+', '.join(codecs))
             self.live[wid]=dict(seen=now,address=address,session=session,codecs=codecs,studio=msg.get('studio') is True,
+                healthModes=msg.get('healthModes') is True,
                 software=label('software',r'[0-9]{1,5}(?:\.[0-9]{1,5}){2}'),
                 revision=label('revision',r'[0-9a-f]{40}'),
                 storage=scratch.remote_stats(msg.get('storage')),
@@ -208,7 +209,8 @@ class Pool:
             if t['done'] or a['cancelled']:
                 return dict(action='stop')
             if not job:
-                if t['spec'].get('task') and msg.get('studio') is not True:
+                if t['spec'].get('task') and (msg.get('studio') is not True or
+                        (t['spec'].get('depth','deep')!='deep' and msg.get('healthModes') is not True)):
                     t.update(done=True,rc=1)
                     self.changed.notify_all()
                     return dict(action='idle')

@@ -335,7 +335,7 @@ def media_entry(path,signature,root,media_type='auto'):
     digest=hashlib.sha256((prefix+relative+str(signature)).encode()).hexdigest()
     num,den=v.get('avg_frame_rate','0/1').split('/')
     fps=float(num)/max(1,float(den))
-    return dict(meta=2,fingerprint=fingerprint,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
+    return dict(meta=2,addedAt=time.time(),fingerprint=fingerprint,root=str(root) if not local else '',fps=round(fps,3),interlaced=v.get('field_order') in ('tt','bb','tb','bt'),id=int(digest[:12],16),path=relative,signature=signature,available=True,
         **classify(path,root,media_type),**audio_fields(v),
         size=signature[2]/1e9,kbps=round(signature[2]*8/seconds/1000),min=seconds/60,
         height=int(v['height']),width=int(v['width']),hdr=v.get('color_transfer') in ('smpte2084','arib-std-b67'),
@@ -761,6 +761,7 @@ class Lab:
                             # logical selections only. Always use the new full stamp for I/O.
                             if old.get('fingerprint')==m['fingerprint'] or (unchanged and not old.get('fingerprint')):
                                 m['id']=old['id']
+                                m['addedAt']=old.get('addedAt')
                                 if old.get('reviewSource'):m['reviewSource']=True
                             else:
                                 # Ambiguous replacement (including a legacy entry without a
