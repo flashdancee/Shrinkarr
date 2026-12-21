@@ -15,6 +15,40 @@ AUDIO = re.compile(r'\b(?:audio|aist|aost|aac|ac3|eac3|dca|mp3|flac|opus|vorbis|
 VIDEO = re.compile(r'\b(?:video|vist|vost|h264|hevc|mpeg[124]video|av1|vp9|vp8|nal|macroblock)\b', re.I)
 LIMIT = 32
 
+# A release name is a hint only. In particular, "AD" on its own can be a
+# year suffix, a release group or part of the title.
+DESCRIPTION = re.compile(r'\b(?:audio (?:descript(?:ion|ive)|described)|descriptive (?:audio|video)|described (?:audio|video)|video description|visually impaired)\b',re.I)
+AUDIO_ISSUES = ('only','preferred','possible','missing')
+
+
+def description_hint(text):
+    return bool(DESCRIPTION.search(re.sub(r'[\W_]+',' ',text)))
+
+
+def audio_status(streams,name):
+    """Classify the entire file, independently of which track is default."""
+    tracks=[]
+    for s in streams:
+        if s.get('codec_type')!='audio': continue
+        tags={k.lower():v for k,v in s.get('tags',{}).items()}
+        flags=s.get('disposition',{})
+        language=tags.get('language','und').lower().split('-')[0]
+        titles=[tags.get(k,'').strip() for k in ('title','handler_name')]
+        described=bool(flags.get('visual_impaired')) or any(
+            description_hint(t) or re.search(r'\b(?:descriptive|AD)\b',t,re.I)
+            for t in titles)
+        commentary=flags.get('comment') or any(re.search(r'\bcommentary\b',t,re.I) for t in titles)
+        tracks.append((language in ('eng','en','english'),described,commentary))
+    if not tracks:return 'missing'
+    if all(ad for _,ad,_ in tracks):return 'only'
+    english=any(en and not ad and not comment for en,ad,comment in tracks)
+    if any(ad for _,ad,_ in tracks):
+        if english:return 'standard'
+        if any(en and ad for en,ad,_ in tracks):return 'preferred'
+        return 'unknown'
+    if description_hint(name):return 'possible'
+    return 'standard' if english else 'unknown'
+
 
 def observe(report, line, seconds=None):
     if TIMING.search(line):

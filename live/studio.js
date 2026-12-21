@@ -136,20 +136,32 @@ function showComparison(box,run,clips,discard){
 }
 
 async function libraryHealth(panel){
- let offset=0
+ let offset=0,audioOnly=false
  async function refresh(action='health',full=false){
   const seq=++generation
-  const d=await studioAPI(action,{offset,full})
+  const d=await studioAPI(action,{offset,full,audioOnly})
   if(!panel.isConnected||seq!==generation)return
   panel.innerHTML=studioHero(icon('pulse')+'  READ-ONLY SCAN',d.running?d.active.length?'Checking playback':'Waiting for idle encoders':'Library health',
    'Decode video and audio without changing your files. Normal queue jobs take priority. Unchanged files are skipped unless you run a full check.',
-   studioStats([['Indexed',d.total],['Checked',d.checked],['Needs review',d.issues],['Remaining',d.remaining]]))+
+   studioStats([['Indexed',d.total],['Playback checked',d.checked],['Needs review',d.issues],['Remaining',d.remaining]]))+
    `<section class="card st-box"><div class="st-actions">${d.running?'<button data-stop>Stop checks</button>':'<button class="primary" data-check>Check new & changed</button><button data-all>Full check</button>'}
    <a href="#automation">Schedule checks →</a></div>
    ${d.active.map(r=>`<p>${escapeText(r.worker)} · ${studioLabel(catalog[r.id])}</p>`).join('')}
-   <h2>Needs review</h2>${d.rows.map(r=>`<article class="st-issue"><div><strong>${studioLabel(catalog[r.id])}</strong><p>${escapeText(r.worker)} · ${new Date(r.at).toLocaleString()}</p></div>
+   <div class="st-audio-rule">
+    <div><h3>Descriptive audio</h3><p>Flag missing audio or descriptive-only tracks and hold flagged files out of Automation. English is the preferred language.</p>
+    ${d.audioGuard&&d.unprobed?`<p>Rescan the library to read audio tags for ${d.unprobed.toLocaleString()} older entries. Automation skips them until checked.</p>`:''}</div>
+    <button data-guard aria-pressed="${d.audioGuard}">${d.audioGuard?'Enabled · Turn off':'Disabled · Turn on'}</button>
+   </div>
+   <div class="st-actions"><h2>Needs review</h2>
+   ${d.audioGuard?`<button data-audio aria-pressed="${audioOnly}">${audioOnly?'Show all findings':'Audio flags · '+d.audioCount}</button>`:''}
+   ${d.audioIgnored?`<button data-restore>Restore ignored audio flags (${d.audioIgnored})</button>`:''}</div>
+   ${d.rows.map(r=>`<article class="st-issue ${r.audioIssue?audioSeverity(r.audioIssue):''}"><div><strong>${studioLabel(catalog[r.id])}</strong>
+   ${r.audioIssue?`<div>${audioBadge(r.audioIssue)}</div><p>${audioReason[r.audioIssue]}</p><p>${escapeText(catalog[r.id].path.split('/').pop())}</p>`:''}
+   ${r.at?`<p>${escapeText(r.worker)} · ${new Date(r.at).toLocaleString()}</p>`:''}</div>
    <div class="st-actions">${r.error?escapeText(r.error):r.windows.map((v,i)=>`<button data-file="${r.id}" data-index="${i}">${icon('play',14)} ${escapeText(v.kind)} · ≈ ${clock(v.start||0)}</button>`).join('')}
-   ${r.windows.length&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
+   ${r.audioIssue&&r.audioIssue!=='missing'?`<button data-file="${r.id}" data-index="audio">${icon('play',14)} Review audio</button>`:''}
+   ${r.audioIssue?`<button data-ignore="${r.id}">Ignore audio flag</button>`:''}
+   ${(r.audioIssue||r.windows.length)&&catalog[r.id]?.path.toLowerCase().endsWith('.mkv')?`<button data-request="${r.id}">Find replacement</button>`:''}</div></article>`).join('')||`<p>${audioOnly?'No audio flags to review.':d.checked?'No warnings in checked files.':'No files checked yet.'}</p>`}
    <div class="st-actions">${offset?'<button data-prev>Previous</button>':''}${offset+50<d.issues?'<button data-next>Next</button>':''}</div></section>`
   if(d.running)setTimeout(()=>{if(panel.isConnected&&seq===generation)refresh().catch(e=>toast(e.message))},2200)
  }
@@ -160,13 +172,20 @@ async function libraryHealth(panel){
   const d=btn.dataset
   try{
    if(d.file){
-    const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({health:d.file,index:+d.index})})
+    const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({health:d.file,index:d.index==='audio'?'audio':+d.index})})
     if(!res.ok)throw Error('Clip unavailable. Check the source file.')
     const url=URL.createObjectURL(await res.blob())
     modal('Review playback',`<video src="${url}" controls autoplay style="width:100%"></video>`)
     dialog.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true})
    }else if(d.request)findReplacement((await studioAPI('healthJob',{id:d.request})).job)
    else{
+    if('audio'in d)audioOnly=!audioOnly
+    if('guard'in d){
+     audioOnly=false
+     await studioAPI('audioGuard',{enabled:btn.getAttribute('aria-pressed')!=='true'})
+    }
+    if('ignore'in d)await studioAPI('ignoreAudio',{id:d.ignore})
+    if('restore'in d)await studioAPI('restoreAudio')
     offset='prev'in d?Math.max(0,offset-50):'next'in d?offset+50:0
     await refresh('stop'in d?'cancel':'check'in d||'all'in d?'check':'health','all'in d)
    }
