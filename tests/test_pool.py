@@ -449,6 +449,165 @@ class DistributedTest(unittest.TestCase):
         self.poll()
         self.assertFalse(self.lab.jobs())
 
+    def fail_remote(self,**flags):
+        lab=self.lab
+        a=lab.remotes[self.wid]
+        def finish(_):
+            self.assertEqual(self.poll(),'encode')
+            self.assertEqual(self.poll(job=a['job'],exit=1,**flags),'accepted')
+        with patch.object(self.pool.changed,'wait',side_effect=finish),patch.object(w,'inhibit',return_value=None):
+            lab.encode(w.safe_dir(a['job']),lab.items[str(a['id'])],1,0,True,a)
+        return a['job']
+
+    @patch('threading.Thread.start')
+    def test_probe_timeout_retries_twice_then_moves_on(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        lab.destination['mode']='replace'
+        self.pool.config['local']=False
+        lab.request(dict(action='start',rev=lab.rev,confirmReplacement=True))
+        for n in (1,2):
+            old=self.fail_remote(probeTimeout=True)
+            self.assertEqual(lab.history[0]['status'],'Interrupted')
+            self.assertIn(f'retry {n} of 2',lab.history[0]['detail'])
+            self.assertEqual(lab.remotes[self.wid]['id'],ids[0])
+            self.assertNotEqual(lab.remotes[self.wid]['job'],old)
+        job=self.fail_remote(probeTimeout=True)
+        self.assertEqual(lab.history[0]['status'],'Failed')
+        self.assertEqual(lab.remotes[self.wid]['id'],ids[1])
+        self.assertEqual(lab.snapshot()['retryable'],[job])
+        self.assertNotIn('failedSignature',lab.snapshot()['history'][0])
+        self.assertTrue(lab.running)
+
+    @patch('threading.Thread.start')
+    def test_timeout_prefers_another_idle_worker(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        self.pool.config['local']=False
+        lab.request(dict(action='start',rev=lab.rev))
+        self.pool.config['local']=True
+        self.fail_remote(probeTimeout=True)
+        self.assertEqual(lab.active['id'],ids[0])
+        self.assertEqual(lab.remotes[self.wid]['id'],ids[1])
+
+    @patch('threading.Thread.start')
+    def test_encoder_failure_keeps_running_and_retry_needs_consent(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        lab.destination['mode']='replace'
+        lab.request(dict(action='start',rev=lab.rev,confirmReplacement=True))
+        job=self.fail_remote()
+        self.assertEqual(lab.remotes[self.wid]['id'],ids[2])
+        self.assertTrue(lab.running)
+        with self.assertRaisesRegex(ValueError,'Confirm'):
+            lab.request(dict(action='retryFailed',rev=lab.rev,jobs=[job]))
+        state=lab.request(dict(action='retryFailed',rev=lab.rev,jobs=[job],confirmReplacement=True))
+        self.assertFalse(state['retryable'])
+        self.assertEqual(lab.settings['queue'],[ids[1]])
+        self.assertEqual(lab.confirmed_replacements,{ids[1]})
+        with self.assertRaises(ValueError):
+            lab.request(dict(action='retryFailed',rev=lab.rev,jobs=[job],confirmReplacement=True))
+
+    @patch('threading.Thread.start')
+    def test_storage_failure_pauses_and_resume_preserves_active_job(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        lab.destination['mode']='replace'
+        lab.request(dict(action='start',rev=lab.rev,confirmReplacement=True))
+        active=lab.active['job']
+        job=self.fail_remote(storageFailure=True,lines=['Worker error: Worker disk full'])
+        self.assertIn('Worker disk full',lab.snapshot()['queuePause'])
+        self.assertFalse(lab.running)
+        self.assertFalse(lab.remotes)
+        lab.request(dict(action='retryFailed',rev=lab.rev,jobs=[job]))
+        self.assertFalse(lab.running)
+        self.assertEqual(lab.settings['queue'],[ids[2],ids[1]])
+        with self.assertRaisesRegex(ValueError,'Confirm'):
+            lab.request(dict(action='resumeQueue',rev=lab.rev))
+        lab.request(dict(action='resumeQueue',rev=lab.rev,confirmReplacement=True))
+        self.assertTrue(lab.running)
+        self.assertEqual(lab.active['job'],active)
+        self.assertEqual(lab.remotes[self.wid]['id'],ids[2])
+        self.assertFalse(lab.queue_pause)
+
+    @patch('threading.Thread.start')
+    def test_missing_first_file_is_isolated(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        w.media_path(lab.items[str(ids[0])]).unlink()
+        lab.request(dict(action='start',rev=lab.rev))
+        self.assertEqual(lab.history[0]['id'],ids[0])
+        self.assertEqual(lab.history[0]['status'],'Failed')
+        self.assertEqual(lab.active['id'],ids[1])
+        self.assertEqual(lab.remotes[self.wid]['id'],ids[2])
+
+    @patch('threading.Thread.start')
+    def test_full_output_and_missing_mount_do_not_drain_queue(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        with patch.object(w.shutil,'disk_usage',return_value=Mock(free=0)):
+            with self.assertRaisesRegex(ValueError,'full'):
+                lab.request(dict(action='start',rev=lab.rev))
+        self.assertIn('full',lab.queue_pause)
+        self.assertFalse(lab.running)
+        w.MEDIA.rename(self.root/'unmounted')
+        with self.assertRaises(OSError):
+            lab.request(dict(action='start',rev=lab.rev))
+        self.assertFalse(lab.running)
+        self.assertEqual(lab.settings['queue'],ids)
+
+    @patch('threading.Thread.start')
+    def test_timeout_after_clear_does_not_restore_job(self,_):
+        self.prepare_titles()
+        lab=self.lab
+        lab.request(dict(action='start',rev=lab.rev))
+        lab.request(dict(action='clearQueue',rev=lab.rev))
+        self.fail_remote(probeTimeout=True)
+        self.assertFalse(lab.remotes)
+        self.assertFalse(lab.settings['queue'])
+
+    @patch('threading.Thread.start')
+    def test_failure_after_publish_begins_requires_manual_review(self,_):
+        ids=self.prepare_titles()
+        lab=self.lab
+        lab.request(dict(action='start',rev=lab.rev))
+        a=lab.remotes[self.wid]
+        d=w.safe_dir(a['job'])
+        (d/'result.mkv').write_bytes(b'ok')
+        with patch.object(w,'inhibit',return_value=None),patch.object(self.pool,'run',return_value=0), \
+             patch.object(w,'probe',return_value=(40,{})),patch.object(w,'verify_video'), \
+             patch.object(lab,'publish',side_effect=OSError('Archive unavailable')):
+            lab.encode(d,lab.items[str(a['id'])],1,0,True,a)
+        self.assertIn('Archive unavailable',lab.queue_pause)
+        self.assertFalse(lab.running)
+        self.assertEqual(lab.settings['queue'],ids[2:])
+        self.assertFalse(lab.retryable_jobs())
+
+    @patch('threading.Thread.start')
+    def test_retry_excludes_cleared_or_changed_files(self,_):
+        self.prepare_titles()
+        lab=self.lab
+        lab.request(dict(action='start',rev=lab.rev))
+        job=self.fail_remote()
+        lab.request(dict(action='clearHistory',jobs=[job],rev=lab.rev))
+        self.assertFalse(lab.retryable_jobs())
+        lab.request(dict(action='restoreHistory',jobs=[job],rev=lab.rev))
+        self.assertIn(job,lab.retryable_jobs())
+        m=lab.items[str(lab.history[0]['id'])]
+        m['signature']=[*m['signature'][:-1],0]
+        self.assertFalse(lab.retryable_jobs())
+
+    def test_slow_probe_heartbeats_and_obeys_stop(self):
+        client=agent.Agent.__new__(agent.Agent)
+        client.poll=Mock(return_value=dict(action='continue'))
+        with patch.object(agent,'wait',side_effect=[Mock(done=False),Mock(done=True)]),patch.object(w,'probe',return_value=(5,{})) as probe:
+            self.assertEqual(client.probe_source('job','test'),(5,{}))
+            probe.assert_called_once_with('test',timeout=90)
+            self.assertEqual(client.poll.call_count,2)
+        client.poll.return_value=dict(action='stop')
+        with patch.object(agent,'wait',return_value=Mock(done=False)),patch.object(w,'probe'):
+            self.assertIsNone(client.probe_source('job','test'))
+
     def test_transport_loss_and_encoder_failure_have_distinct_outcomes(self):
         for lost in (True,False):
             a=dict(job='a'*16,worker=self.wid,profile=dict(encoder='x265'),cancelled=False,paused=False)

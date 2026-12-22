@@ -31,7 +31,7 @@ function accept(data){
  }
  if(data.settings){
   state={...data.settings,setupDone:data.setupDone,destination:data.destination,destinationDefaults:data.destinationDefaults,localFolder:data.localFolder,defaultFolder:data.defaultFolder,recent:data.recent,preview:data.preview,history:data.history,overall:data.overall,lastRun:data.lastRun,scanned:data.scanned,errors:data.errors,
-         collapsed:localStorage.getItem('lab.sidebar')==='1'}
+         retryable:data.retryable||[],collapsed:localStorage.getItem('lab.sidebar')==='1'}
  }
  // Switch to the requested folder only when its results enter the catalog.
  if(pendingSource&&!scanInfo.running){
@@ -43,6 +43,7 @@ function accept(data){
  state.starting=data.starting
  state.samplingWait=data.samplingWait||0
  state.running=data.running
+ state.queuePause=data.queuePause||''
  state.others=data.others||[]
  state.active=data.active
  state.metrics=data.metrics

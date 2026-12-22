@@ -363,7 +363,16 @@ With **Start next title**, the coordinator takes the first compatible job and fi
 
 The coordinator locks each assignment, stores active jobs in the existing queue journal and checks the worker session and job ID on upload. A worker checks the source before and after encoding. The coordinator checks transfer integrity, video format, duration and source identity before publishing. Remote workers never receive archive permissions. Check **Logs** and **History** for interrupted attempts.
 
-If a worker loses its connection or its assignment times out, the coordinator discards the partial upload and returns the title to the front of the queue. Automatic runs continue on other compatible machines. The retry starts from the beginning with a new job ID. A disconnected worker can take other titles after reconnecting. It cannot retry the same title until the next manual run. Existing replacement approval follows an unchanged title and profile only within the current run. If no eligible machine remains and all active jobs finish, start the queue again when a compatible machine returns. Manual stops, encoder failures and verification errors still pause new assignments.
+If a worker loses its connection or its assignment times out, the coordinator discards the partial upload and returns the title to the front of the queue. Automatic runs continue on other compatible machines. The retry starts from the beginning with a new job ID. A disconnected worker can take other titles after reconnecting. It cannot retry the same title until the next manual run. Existing replacement approval follows an unchanged title and profile only within the current run. If no eligible machine remains and all active jobs finish, start the queue again when a compatible machine returns.
+
+### When a job fails
+
+During automatic runs, an encode gets up to 90 seconds per FFprobe call. A timeout before publication returns the unchanged job to the front of the queue for up to two retries. Shrinkarr prefers a different idle, compatible node when possible. Update the coordinator and workers together so remote workers can report timeouts and keep checking in during slow probes.
+
+If both retries fail, or a single file fails to encode or verify, Shrinkarr marks the job **Failed** in History and continues with other eligible titles. **Wait for me** still runs one title at a time. Check the job log before retrying a failed file.
+
+- **History → Retry failed jobs** lists eligible files and adds them to the end of the queue with their current profiles. Cleared, superseded, unavailable, excluded and already queued or active jobs are skipped. Check any potentially published output manually. An idle or stopped queue stays stopped. During automatic replacement runs, review and confirm the files before they can start.
+- **Queue → Resume queue** restarts assignments while other encodes continue. A manual stop, unavailable storage, insufficient space or a publication error pauses assignments and shows the reason. Correct the problem first. Resume individually paused encodes on their own cards. If all encodes have finished, use **Start queue**. Confirm the waiting files again when replacing originals.
 
 **Coordinator power loss requires manual recovery.** Jobs stop when the coordinator goes down. After restart, review interrupted jobs and completed outputs in History, check the queue and destination, and start the queue again. Reconfirm replacements. Partial encodes restart from the beginning. There is no automatic coordinator failover.
 

@@ -1,4 +1,5 @@
 """Outbound-only worker. The coordinator alone publishes files."""
+from concurrent.futures import ThreadPoolExecutor, wait
 import contextlib
 import fcntl
 import hashlib
@@ -109,23 +110,39 @@ class Agent:
                 require(result.get('offset')==f.tell())
         return digest.hexdigest()
 
+    def probe_source(self,job,src):
+        # The probe can outlive the coordinator's assignment lease. Keep
+        # reporting while it reads the file, without starting a second job.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            task=executor.submit(w.probe,src,timeout=90)
+            while not wait([task],timeout=2).done:
+                if self.poll(job=job)['action'] not in ('pause','continue'):return None
+            while True:
+                action=self.poll(job=job)['action']
+                if action=='continue':return task.result()
+                if action!='pause':return None
+                time.sleep(1)
+
     def encode(self,msg):
         job=msg['job']
         d=w.folder(w.safe_dir(job))
         path=d/'result.mkv'
         proc=None
+        checking_mount=False
         try:
             root=w.DEFAULT_FOLDER
             rel=Path(msg['path'])
             require(root and root.is_absolute() and root!=Path('/') and not rel.is_absolute()
                     and '..' not in rel.parts and rel.suffix.lower() in w.EXT,'Invalid relative media path')
             src=root/rel
+            checking_mount=True
             stamp=w.stamp(src,root)
             require(stamp[2]==msg['size'],'Source size differs. Check that both mounts share the same root.')
             require(stamp[3]==msg['mtime'],'Source timestamp differs. Check SMB/NFS timestamp precision on both mounts.')
             if 'fingerprint' in msg:
                 require(delivery.media_fingerprint(src,stamp[2])==msg['fingerprint'],
                         'Source contents differ. Check the relative file path and media mounts.')
+            checking_mount=False
             p=msg['profile']
             c=w.initial()
             c['profiles'].append(dict(p,base=msg['index'],name='Assigned job'))
@@ -141,7 +158,9 @@ class Agent:
                 from studio import task_command
                 cmd=task_command(msg,src,None,None)
             else:
-                seconds,v=w.probe(src)
+                result=self.probe_source(job,src)
+                if result is None:return
+                seconds,v=result
                 args=w.engine_args(src,p,msg['index'],v.get('color_transfer') in ('smpte2084','arib-std-b67'),
                                    msg['minimum'],seconds,msg['tune'],False,40,msg['scope'],self.hardware,shared)
                 if msg.get('task'):
@@ -151,7 +170,7 @@ class Agent:
                     estimate=(p['max']+max(768,p['audio']))*seconds*125
                     needed=estimate*1.5 if msg['tune'] or shared else stamp[2]
                     cmd=['/usr/bin/bash',str(w.ROOT/'engine.sh'),*map(str,args)]
-            require(shutil.disk_usage(d).free>max(500_000_000,needed),'Worker scratch space is low')
+            if shutil.disk_usage(d).free<=max(500_000_000,needed):raise OSError('Worker scratch space is low')
             env=dict(os.environ,TMPDIR=str(d),HOME=str(d),XDG_CACHE_HOME=str(d),XDG_CONFIG_HOME=str(d),LC_ALL='C')
             proc=subprocess.Popen(cmd,cwd=d,env=env,
                 stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
@@ -178,10 +197,10 @@ class Agent:
                 if not done and paused!=(action=='pause'):
                     paused=not paused
                     os.killpg(proc.pid,signal.SIGSTOP if paused else signal.SIGCONT)
-                require(shutil.disk_usage(d).free>150_000_000,'Worker disk full')
+                if shutil.disk_usage(d).free<=150_000_000:raise OSError('Worker disk full')
             rc=proc.wait()
             if rc:
-                self.poll(job=job,exit=rc)
+                self.poll(job=job,exit=rc,probeTimeout=rc==124 and (d/'.probe-timeout').exists())
                 return
             require(w.stamp(src,root)==stamp,'Worker source changed')
             require(path.is_file() and path.resolve()==path)
@@ -189,9 +208,12 @@ class Agent:
             self.poll(job=job,exit=0,bytes=path.stat().st_size,digest=checksum)
         except Exception as e:
             print('Job failed',job,type(e).__name__,flush=True)
+            timeout=isinstance(e,subprocess.TimeoutExpired) and e.cmd[0]=='ffprobe'
+            detail=f'FFprobe timed out after {e.timeout} seconds.' if timeout else str(e)[:250]
             with contextlib.suppress(Exception):
                 self.poll(job=job,exit=1,disconnected=isinstance(e,CoordinatorDisconnected),
-                          lines=['Worker error: '+str(e)[:250]])
+                          storageFailure=checking_mount or (isinstance(e,OSError) and not isinstance(e,CoordinatorDisconnected)),
+                          probeTimeout=timeout,lines=['Worker error: '+detail])
         finally:
             if proc and proc.poll() is None:
                 with contextlib.suppress(ProcessLookupError):os.killpg(proc.pid,signal.SIGKILL)

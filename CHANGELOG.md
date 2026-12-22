@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Automatic queues retry timed-out FFprobe checks up to twice, preferring another available encoder. Encode probes now have a 90-second timeout. Update workers for timeout reporting and heartbeats during slow probes.
+- Individual file failures appear in History and let other jobs continue. Use **Retry failed jobs** to review and requeue eligible files.
+- Queue and Dashboard explain why assignments paused. Use **Resume queue** while other encodes are still running. Storage and publication failures pause new assignments.
+
 ## v1.2.2 — 2026-12-21
 
 ### Highlights since v1.0

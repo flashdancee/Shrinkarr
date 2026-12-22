@@ -467,3 +467,24 @@ test('health graph stays visible between files and during pause',()=>{
  assert.match(next,/S01E10/)
  assert.match(next,/<polyline/)
 })
+
+test('queue explains pauses, escapes file names and only resumes eligible runs',()=>{
+ const run=load()
+ run("Object.assign(state,{active:{},others:[],running:false,auto:true,queue:[1],queuePause:'<File> on worker',retryable:['bad']})")
+ assert.match(run('queueNotice()'),/Resume queue/)
+ assert.match(run('queueNotice()'),/&lt;File&gt; on worker/)
+ assert.match(run('queueNotice()'),/Review failed jobs in History/)
+ assert.doesNotMatch(run('state.others=[{paused:true}];queueNotice()'),/data-action="resumeQueue"/)
+ assert.match(run('queueNotice()'),/Resume the paused encode first/)
+ assert.equal(run("state.others=[];state.running=true;queueNotice()"),'')
+ assert.doesNotMatch(run('state.running=false;state.auto=false;queueNotice()'),/data-action="resumeQueue"/)
+ assert.doesNotMatch(run('state.auto=true;state.active=null;queueNotice()'),/data-action="resumeQueue"/)
+})
+
+test('History shows the retry action only for eligible failures in recent jobs',()=>{
+ const run=load()
+ run("state.history=[{id:0,status:'Failed',job:'a',at:123},{id:1,status:'Failed',job:'b',cleared:true,at:456}];state.retryable=['a']")
+ assert.match(run('historyPage()'),/Retry failed jobs · 1/)
+ assert.doesNotMatch(run('clearedOnly=true;historyPage()'),/Retry failed jobs/)
+ assert.doesNotMatch(run('clearedOnly=false;state.retryable=[];historyPage()'),/Retry failed jobs/)
+})

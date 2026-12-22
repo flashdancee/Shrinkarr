@@ -251,8 +251,11 @@ class Pool:
                     require(t['offset']>0 and msg['bytes']==t['offset'] and
                             msg['digest']==t['digest'].hexdigest(),'Incomplete upload')
                     t['file'].flush()
-                # Only transport failures may request a retry. Encoder and
-                # storage errors keep their normal failure handling.
+                # Only an explicit probe timeout can use the bounded retry
+                # path. Old agents and ordinary encoder exits do not opt in.
+                if rc and not t['spec'].get('task'):
+                    if msg.get('storageFailure') is True:a['storageFailure']=True
+                    elif msg.get('probeTimeout') is True:a['probeTimeout']=True
                 t.update(done=True,rc=rc,disconnected=rc!=0 and msg.get('disconnected') is True)
                 self.changed.notify_all()
                 return dict(action='accepted')
@@ -264,10 +267,17 @@ class Pool:
             require(t and t['session']==session and t['active']['job']==job and not t['done']
                     and not t['active']['cancelled'] and offset==t['offset'] and 0<len(chunk)<=CHUNK,
                     'Expired or out-of-order upload')
-            require(offset+len(chunk)<=t['limit'] and shutil.disk_usage(t['file'].name).free>len(chunk)+150_000_000,
-                    'Transfer exceeds storage limit')
+            require(offset+len(chunk)<=t['limit'],'Transfer exceeds storage limit')
+            try:
+                if shutil.disk_usage(t['file'].name).free<=len(chunk)+150_000_000:
+                    raise OSError('Coordinator storage is full.')
+                t['file'].write(chunk)
+            except OSError as e:
+                t['storage_error']=str(e)
+                t['done']=True
+                self.changed.notify_all()
+                raise ValueError('Transfer exceeds storage limit') from e
             self.live[wid].update(seen=time.monotonic(),offline=False)
-            t['file'].write(chunk)
             t['digest'].update(chunk)
             t['offset']+=len(chunk)
             t['seen']=time.monotonic()
@@ -296,6 +306,7 @@ class Pool:
                         t['disconnected']=True
                         break
                     self.changed.wait(1)
+                if 'storage_error' in t:raise OSError(t['storage_error'])
                 if t.get('disconnected') and not a['cancelled']:
                     a['lost']=True
                     raise ValueError('Worker disconnected. Job returned to the queue.')

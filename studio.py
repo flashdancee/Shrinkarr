@@ -479,7 +479,8 @@ class Studio(Health):
 
     def stop_auto(self):
         if self.auto_ids:
-            self.lab.running=False
+            self.lab.pause_queue('The scheduled automation window ended.')
+            self.lab.save()
             self.auto_ids.clear()
         if self.scheduled and self.scanning:
             self.finish_health('Window closed')
@@ -523,8 +524,7 @@ class Studio(Health):
         self.save()
         if rows and empty and c['start'] and lab.destination['mode']=='copy':
             self.auto_ids={r['id'] for r in rows}
-            lab.start()
-            lab.fill()
+            lab.start_batch()
 
     def loop(self):
         try:

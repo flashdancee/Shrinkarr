@@ -208,7 +208,9 @@ def writable_folder(value):
 def delivery_paths(destination,m,p,job):
     src=media_path(m)
     if destination['mode']=='copy':
-        return writable_folder(destination['output'])/output_name(m,p,job),None
+        output=writable_folder(destination['output'])
+        check(shutil.disk_usage(output).free>0,'Output storage is full.')
+        return output/output_name(m,p,job),None
     check(destination['mode']=='replace','Unknown destination mode.')
     archive=writable_folder(destination['archive'])
     check(not src.is_relative_to(archive),'Choose an archive folder outside the source path.')
@@ -252,6 +254,23 @@ def stamp(path,root=None,*,storage=False):
     return [s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns]
 
 
+class FileIssue(ValueError):
+    """An individual input failed while the indexed volume was accessible."""
+
+
+def check_queued_source(m):
+    src=media_path(m)
+    try:
+        current=stamp(src,media_root(m))
+    except (FileNotFoundError,ValueError) as exc:
+        # An absent share can expose an empty local mount point. Don't drain
+        # the queue if the indexed filesystem or parent is no longer here.
+        if src.parent.stat().st_dev!=m['signature'][0]:raise
+        raise FileIssue('File missing, empty or unreadable. Rescan the library.') from exc
+    check(current[0]==m['signature'][0],'Source filesystem changed. Check the mount and rescan.')
+    if current!=m['signature']:raise FileIssue('Source changed. Scan the library again.')
+
+
 def cache_creation_dates(items):
     """Collect optional birth times for legacy entries in one GNU stat call per batch."""
     if not items:return
@@ -275,12 +294,12 @@ def cache_creation_dates(items):
         if birth:m['createdAt']=birth
 
 
-def probe(path):
+def probe(path,timeout=35):
     result=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file',
         '-show_entries',
         'format=duration:stream=codec_type,codec_name,profile,height,width,color_transfer,pix_fmt,avg_frame_rate,field_order'
         ',channels,channel_layout:stream_disposition=attached_pic,timed_thumbnails,still_image,visual_impaired,comment,default:stream_tags=language,title,handler_name',
-        '-of','json','--',str(path)],capture_output=True,timeout=35,check=True)
+        '-of','json','--',str(path)],capture_output=True,timeout=timeout,check=True)
     doc=json.loads(result.stdout)
     seconds=float(doc['format']['duration'])
     streams=doc.get('streams',[])
@@ -385,7 +404,7 @@ def safe_dir(job):
 def cleanup(job,keep_pair=False):
     # Only known scratch names inside this application's private job directory.
     d=safe_dir(job)
-    for pattern in ('result.mkv','preview.mkv','rftune-*.mkv','.runtime-preset-*','handbrake-*','pair.webm'):
+    for pattern in ('.probe-timeout','result.mkv','preview.mkv','rftune-*.mkv','.runtime-preset-*','handbrake-*','pair.webm'):
         for f in d.glob(pattern):
             if keep_pair and f.name=='pair.webm':
                 continue
@@ -473,7 +492,7 @@ def release(holder):
 def remote_duration(path,expected):
     # A long subtitle packet may extend the container beyond the video track.
     result=subprocess.run(['ffprobe','-v','error','-select_streams','V:0','-show_entries',
-        'stream_tags=DURATION','-of','json','--',str(path)],capture_output=True,check=True,timeout=30)
+        'stream_tags=DURATION','-of','json','--',str(path)],capture_output=True,check=True,timeout=90)
     parts=json.loads(result.stdout)['streams'][0].get('tags',{}).get('DURATION','').split(':')
     return len(parts)==3 and abs(sum(float(t)*factor for t,factor in zip(parts,(3600,60,1)))-expected)<=2
 
@@ -530,6 +549,7 @@ class Lab:
         self.active=self.proc=None
         self.confirmed_replacements=set()
         self.retry_exclusions={}
+        self.probe_attempts={}
         self.rev=secrets.token_hex(8)
         self.errors=0
         self.scanned=None
@@ -588,6 +608,7 @@ class Lab:
         self.pool=Pool(self,LAB,DEFAULT_FOLDER)
         self.start_cache=None
         self.running=False
+        self.queue_pause=data.get('queuePause','')
         self.replacements=Replacements(LAB)
         self.art=Artwork(LAB,folder(LAB/'art'),self.thumbs,self.events.emit)
         if self.preview and 'encoder' not in self.preview['profile']:
@@ -661,7 +682,7 @@ class Lab:
         del self.history[HISTORY_LIMIT:]
         temp=LAB/('state-'+self.rev)
         with temp.open('x') as f:
-            json.dump(dict(ledger=self.studio.ledger,destination=self.destination,setupDone=self.setup_done,settings=self.settings,items=self.items,recent=self.recent,scanTypes=self.scan_types,history=self.history,overall=self.overall,lastRun=self.last_run,active=self.active,remotes=list(self.remotes.values()),preview=self.preview,seriesTuning=self.series_tuning),f)
+            json.dump(dict(queuePause=self.queue_pause,ledger=self.studio.ledger,destination=self.destination,setupDone=self.setup_done,settings=self.settings,items=self.items,recent=self.recent,scanTypes=self.scan_types,history=self.history,overall=self.overall,lastRun=self.last_run,active=self.active,remotes=list(self.remotes.values()),preview=self.preview,seriesTuning=self.series_tuning),f)
             f.flush()
             os.fsync(f.fileno())
         temp.replace(STATE)
@@ -926,7 +947,7 @@ class Lab:
             if not self.start_cache or self.start_cache[0]!=key:
                 self.start_cache=(key,self.starting_nodes(),self.waiting_for_tuning())
             result=dict(rev=self.rev,checkingPlayback=self.checking_playback,active=jobs[0] if jobs else None,others=jobs[1:],pool=pool,
-                        starting=self.start_cache[1],samplingWait=self.start_cache[2],running=self.running,
+                        starting=self.start_cache[1],samplingWait=self.start_cache[2],running=self.running,queuePause=self.queue_pause,
                         scanInfo=self.scan_snapshot(),hardware=self.hardware,eventsVersion=self.events.version)
             for a in jobs:
                 a['elapsed']=elapsed(a)
@@ -939,7 +960,8 @@ class Lab:
                 result.update(setupDone=self.setup_done,destination=self.destination.copy(),destinationDefaults=default_destination(),localFolder=str(MEDIA),defaultFolder=str(DEFAULT_FOLDER or MEDIA),recent=self.recent.copy(),
                     preview=copy.deepcopy(self.preview),settings=copy.deepcopy(self.settings),catalogRev=self.catalog_rev,
                     overall=self.overall.copy(),lastRun=copy.copy(self.last_run),
-                    history=copy.deepcopy(self.history),scanned=self.scanned,errors=self.errors)
+                    retryable=list(self.retryable_jobs()),history=copy.deepcopy(self.history),scanned=self.scanned,errors=self.errors)
+                for h in result['history']:h.pop('failedSignature',None)
                 if catalog!=self.catalog_rev:
                     result['items']={k:dict({f:v for f,v in m.items() if f not in ('signature','meta','fingerprint','audioStatus','audioTracks')},
                                             audioIssue=self.studio.audio_issue(k))
@@ -1074,7 +1096,27 @@ class Lab:
                     if clearing: h['cleared']=True
                     else: h.pop('cleared',None)
                 self.save()
+            elif action=='retryFailed':
+                jobs=body.get('jobs')
+                eligible=self.retryable_jobs()
+                check(type(jobs) is list and jobs and all(isinstance(j,str) and j in eligible for j in jobs)
+                      and len(set(jobs))==len(jobs),'Failed jobs changed. Refresh History.')
+                ids=[eligible[j] for j in jobs]
+                check(not self.studio.auto_ids,'Wait for the scheduled run to finish.')
+                c=dict(self.settings,queue=self.settings['queue']+ids)
+                validate(c,self.items,None,self.settings)
+                if self.running and c['auto'] and self.destination['mode']=='replace':
+                    check(body.get('confirmReplacement') is True,'Confirm replacement for these files.')
+                    self.confirmed_replacements.update(ids)
+                self.settings=c
+                for i in ids:
+                    self.probe_attempts.pop(i,None)
+                    self.retry_exclusions.pop(i,None)
+                self.save()
+                self.fill()
             elif action=='clearQueue':
+                self.queue_pause=''
+                self.probe_attempts.clear()
                 self.settings['queue'].clear()
                 self.confirmed_replacements.clear()
                 for a in self.jobs(): a['noRetry']=True
@@ -1157,12 +1199,22 @@ class Lab:
                 check(stamp(media_path(m),media_root(m))==m['signature'],'Source changed. Scan again.')
                 self.start(approved_id=i)
                 self.fill()
+            elif action=='resumeQueue':
+                check(not self.running and self.jobs() and self.settings['auto'] and self.settings['queue']
+                      and not self.preview and not self.scan_info['running'] and
+                      not any(a['paused'] or a['cancelled'] or a['preview'] for a in self.jobs()),
+                      'Resume paused encodes or wait for the current operation to finish.')
+                self.confirm_destination(body)
+                self.studio.auto_ids.clear()
+                self.running=True
+                self.queue_pause=''
+                self.save()
+                self.fill()
             elif action=='start':
                 check(not self.preview,'Review or discard the current preview first.')
                 check(not self.jobs() and self.settings['queue'],'Queue empty or already running')
                 self.confirm_destination(body)
-                self.start()
-                self.fill()
+                self.start_batch()
             elif action in ('pause','stop'):
                 a=next((a for a in self.jobs() if a['job']==body.get('job',a['job'])),None)
                 check(a and not a.get('publication') and not a['cancelled'],'Job is finishing')
@@ -1170,7 +1222,7 @@ class Lab:
                 check(remote in self.pool.tickets if remote else self.proc and self.proc.poll() is None,'Job is finishing')
                 if action=='stop':
                     a['cancelled']=True
-                    self.running=False
+                    self.pause_queue('An encode was stopped manually.')
                     if not remote: os.killpg(self.proc.pid,signal.SIGKILL)
                 else:
                     if not remote: os.killpg(self.proc.pid,signal.SIGCONT if a['paused'] else signal.SIGSTOP)
@@ -1317,6 +1369,26 @@ class Lab:
                 return frame
             return path.read_bytes()
 
+    def retryable_jobs(self):
+        # Only the latest attempt at each current library entry can be retried.
+        seen=set(self.settings['queue']+self.settings['keep']+[a['id'] for a in self.jobs()])
+        result={}
+        for h in self.history:
+            i=h['id']
+            if h.get('preview') or h.get('healthReview') or i in seen:continue
+            seen.add(i)
+            m=self.items.get(str(i))
+            if (h['status']=='Failed' and not h.get('cleared') and not h.get('reviewPublication')
+                    and m and m['available'] and not m.get('reviewSource')
+                    and h.get('failedSignature',m['signature'])==m['signature']):
+                result[h['job']]=i
+        return result
+
+    def pause_queue(self,reason):
+        self.running=False
+        self.queue_pause=reason
+        self.events.emit('Warning','Queue','Queue paused. '+reason)
+
     def confirm_destination(self,body):
         if self.destination['mode']=='replace':
             check(body.get('confirmReplacement') is True,'Confirm archiving and replacing the originals in Queue.')
@@ -1366,10 +1438,13 @@ class Lab:
             return '' if local and not self.active else None
         # Never retry a disconnected assignment on the same worker in this run.
         excluded=self.retry_exclusions.get(m.get('id'),()) if self.running else ()
-        # Use the coordinator for the first compatible file, then fill remote slots.
+        ready=[]
         if self.pool.config['local'] and local and not self.active and '' not in reserved:
-            return ''
-        return next((w for w in self.pool.eligible(kind,media_path(m)) if w not in self.remotes and w not in reserved and w not in excluded),None)
+            ready.append('')
+        ready.extend(w for w in self.pool.eligible(kind,media_path(m))
+                     if w not in self.remotes and w not in reserved and w not in excluded)
+        tried=self.probe_attempts.get(m.get('id'),[]) if self.running else []
+        return min(ready,key=tried.count,default=None)
 
     def fill(self):
         c=self.settings
@@ -1387,11 +1462,47 @@ class Lab:
             try:
                 self.start(queued=i)
                 if key and key not in self.series_tuning:pending.add(key)
+            except FileIssue as e:
+                self.skip_file(m,p,str(e))
+                continue
             except (ValueError,OSError,KeyError) as e:
-                self.running=False
-                self.events.emit('Error','Queue','Queue paused. '+str(e))
+                self.pause_queue(f"Could not start {m['title']}. {e}")
+                self.save()
                 break
             if self.active and len(self.remotes)>=len(self.pool.workers):break
+
+    def skip_file(self,m,p,reason):
+        i=m['id']
+        self.settings['queue'].remove(i)
+        self.confirmed_replacements.discard(i)
+        a=dict(id=i,job=secrets.token_hex(8),profile=p,at=int(time.time()*1000))
+        entry=record(a,'Failed',reason)
+        entry['failedSignature']=m['signature']
+        self.remember(entry)
+        self.events.emit('Error','Queue',f"{m['title']} skipped. {reason}")
+        self.save()
+
+    def start_batch(self):
+        try:
+            self.start()
+        except FileIssue as e:
+            m=self.items[str(self.settings['queue'][0])]
+            self.running=self.settings['auto']
+            self.probe_attempts.clear()
+            self.retry_exclusions.clear()
+            self.queue_pause=''
+            self.current_run=dict(totals(),started=int(time.time()*1000))
+            self.skip_file(m,plan(self.settings,m)[1],str(e))
+        except (OSError,ValueError) as e:
+            self.pause_queue(str(e))
+            self.save()
+            raise
+        self.fill()
+        if not self.jobs():
+            if self.running and self.settings['queue']:
+                self.pause_queue('No compatible encoder is available. Check the workers and media mounts.')
+                self.save()
+            self.running=False
 
     def start(self,preview_id=None,position=40,approved_id=None,queued=None):
         self.studio.interrupt()
@@ -1401,7 +1512,7 @@ class Lab:
         m=self.items[str(i)]
         check(not any(media_path(m).is_relative_to(p) for p in self.storage_roots()),
               'This source is inside an output or archive folder. Check the destination and rescan.')
-        check(stamp(media_path(m),media_root(m))==m['signature'],'Source changed. Scan the library again.')
+        check_queued_source(m)
         index,p=plan(c,m)
         key=tuning.series_key(m,p,c['tune'])
         check(key not in self.pending_series(),'Already sampling this series.')
@@ -1432,6 +1543,8 @@ class Lab:
         else:self.active=a
         if not self.running:
             self.retry_exclusions.clear()
+            self.probe_attempts.clear()
+            self.queue_pause=''
             self.current_run=None if preview else dict(totals(),started=a['at'])
         self.running=not preview
         if not preview and i in c['queue']: c['queue'].remove(i)
@@ -1533,9 +1646,11 @@ class Lab:
         status='Failed'
         out=holder=None
         detail=''
+        isolated=False
+        publishing=False
         try:
             src=media_path(m)
-            check(stamp(src,media_root(m))==m['signature'],'Source changed. Rescan before encoding.')
+            check_queued_source(m)
             estimate=(p['max']+max(768,p['audio']))*m['min']*60*125
             reserve=300_000_000 if a['preview'] else max(500_000_000,estimate*1.5 if tune else m['signature'][2])
             check(shutil.disk_usage(d).free>reserve,'Insufficient free space')
@@ -1589,7 +1704,18 @@ class Lab:
                 log_line(log,f'Encoder process exited with status {rc}')
             check(not a['cancelled'],'Stopped by user')
             if rc==3: status='Rejected'
-            check(rc==0,next((s for s in reversed(a['log']) if 'REJECT:' in s),'Encoder failed. See job log.'))
+            if rc and rc!=3:
+                # Confirm that a failing encoder still has a reachable source.
+                # Storage or publication failures must stop further assignments.
+                check_queued_source(m)
+                check(shutil.disk_usage(d).free>150_000_000,'Encoder storage is full.')
+                check(not a.get('storageFailure'),next((line for line in reversed(a['log'])
+                    if line.startswith('Worker error:')),'Worker storage unavailable. Check the mount and free space.'))
+                isolated=True
+                if a.get('probeTimeout') or (not wid and rc==124 and (d/'.probe-timeout').exists()):
+                    a['probeTimeout']=True
+                    raise ValueError('FFprobe timed out after 90 seconds.')
+            check(rc==0,next((s for s in reversed(a['log']) if 'REJECT:' in s or 'Worker error:' in s),'Encoder failed. See job log.'))
             check(stamp(src,media_root(m))==m['signature'],'Source changed during the encode. Output discarded.')
             if a['preview']:
                 verify_video(p,probe(d/'preview.mkv')[1])
@@ -1600,7 +1726,8 @@ class Lab:
                 status='Preview'
                 detail='Comparison ready'
             else:
-                seconds,v=probe(tmp)
+                isolated=True
+                seconds,v=probe(tmp,timeout=90)
                 verify_video(p,v)
                 if wid:
                     check(abs(seconds-m['min']*60)<=2 or remote_duration(tmp,m['min']*60),
@@ -1612,6 +1739,8 @@ class Lab:
                 if a['destination']['mode']=='replace' and size>=m['signature'][2]:
                     status='Rejected'
                     raise ValueError('The encode is not smaller. Original retained.')
+                isolated=False
+                publishing=True
                 detail=self.publish(a,m,tmp)
                 out=size/1e9
                 status='Completed'
@@ -1619,6 +1748,12 @@ class Lab:
             if a['cancelled']: status='Stopped'
             elif a.get('lost'): status='Interrupted'
             detail=str(e)
+            if isinstance(e,FileIssue) and not publishing:isolated=True
+            if isinstance(e,OSError):isolated=False
+            if isinstance(e,subprocess.TimeoutExpired) and not publishing and e.cmd[0]=='ffprobe':
+                isolated=True
+                a['probeTimeout']=True
+                detail=f'FFprobe timed out after {e.timeout} seconds.'
             pub=a.get('publication',{})
             if pub.get('archive') and delivery.verified(Path(pub['archive']),pub,'archive'):
                 detail+=' · Archive retained at '+pub['archive']
@@ -1636,30 +1771,43 @@ class Lab:
                 cleanup(a['job'],status=='Preview')
             except OSError as e:
                 detail+=f' · Cleanup deferred until launch ({e})'
-            with contextlib.suppress(OSError):
-                path=d/'job.log'
-                with path.open('r+b' if path.is_file() and not path.is_symlink() else 'x+b') as log:
-                    log.seek(0,2)
-                    log_line(log,f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} · {status} · {detail}")
             with self.lock:
                 if wid:self.remotes.pop(wid)
                 else:self.proc=self.active=None
                 c=self.settings
-                # Only a lost remote assignment, before publication, is retryable.
-                # Never revive a stopped run or grant approval to another title.
-                disconnected=(status=='Interrupted' and wid and not a.get('publication')
-                              and not a['preview'] and not a['paused'] and not a.get('noRetry'))
-                if status not in ('Completed','Rejected') and not disconnected:
-                    self.running=False
+                i=m['id']
+                retryable=(not publishing and not a.get('publication') and not a['preview']
+                           and not a['paused'] and not a.get('noRetry') and not a['cancelled'])
+                disconnected=status=='Interrupted' and wid and retryable
+                timed_out=status=='Failed' and isolated and a.get('probeTimeout') and retryable
+                unchanged=((timed_out or disconnected) and m['available']
+                           and self.items.get(str(i),{}).get('signature')==m['signature']
+                           and a['destination']==self.destination and plan(c,m)[1]==a['profile'])
+                if timed_out and self.running and c['auto'] and unchanged:
+                    attempts=self.probe_attempts.setdefault(i,[])
+                    if len(attempts)<2:
+                        attempts.append(wid)
+                        status='Interrupted'
+                        detail+=f' Requeued for retry {len(attempts)} of 2.'
+                    else:
+                        detail+=' Both retries failed. Review this file in History.'
+                with contextlib.suppress(OSError):
+                    path=d/'job.log'
+                    with path.open('r+b' if path.is_file() and not path.is_symlink() else 'x+b') as log:
+                        log.seek(0,2)
+                        log_line(log,f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} · {status} · {detail}")
+                if status=='Failed' and not isolated and not a['preview']:
+                    self.pause_queue(f"{m['title']} on {a['machine']}: {detail[:220]}")
+                elif (status=='Stopped' and self.running) or (status=='Interrupted' and not (disconnected or timed_out)):
+                    self.pause_queue(detail)
                 if status in ('Stopped','Interrupted') and m['available'] and not a['preview']:
-                    i=m['id']
                     if i not in c['queue']: c['queue'].insert(0,i)
-                    if disconnected and self.running and c['auto']:
-                        self.retry_exclusions.setdefault(i,set()).add(wid)
-                        if (a['destination']==self.destination and self.destination['mode']=='replace'
-                                and plan(c,m)[1]==a['profile']):
+                    if self.running and c['auto']:
+                        if disconnected:
+                            self.retry_exclusions.setdefault(i,set()).add(wid)
+                            self.events.emit('Warning','Workers',f"{a['machine']} disconnected. Job {a['job']} requeued. Other compatible nodes can continue.")
+                        if unchanged and self.destination['mode']=='replace':
                             self.confirmed_replacements.add(i)
-                        self.events.emit('Warning','Workers',f"{a['machine']} disconnected. Job {a['job']} requeued. Other compatible nodes can continue.")
                 if status=='Completed':
                     if a.get('tuningVersion'):
                         entry=self.series_tuning.get(a['seriesKey'])
@@ -1674,6 +1822,9 @@ class Lab:
                     self.events.emit('Error' if status=='Failed' else 'Warning','Queue',
                                      f"Job {a['job']} {status.lower()}. See Transcode logs for details.")
                 entry=record(a,status,detail,out)
+                if status=='Failed':
+                    entry['failedSignature']=m['signature']
+                    if publishing or a.get('publication'):entry['reviewPublication']=True
                 if status=='Preview':
                     self.preview=entry
                 else:
@@ -1684,5 +1835,6 @@ class Lab:
                 self.fill()
                 if not self.jobs():
                     if self.running and c['auto'] and c['queue']:
-                        self.events.emit('Warning','Queue','Queue paused. Check worker availability and confirm remaining replacements.')
+                        self.pause_queue('Check worker availability and confirm remaining replacements.')
+                        self.save()
                     self.running=False

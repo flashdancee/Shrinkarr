@@ -19,6 +19,19 @@ case "$ENCODER" in
     *) exit 2 ;;
 esac
 TEMP_DIR="$PWD"
+# Some probes run in a pipeline or process substitution. Propagate a
+# timeout to the parent so missing probe output can never pass verification.
+ffprobe() {
+    local rc=0
+    timeout --foreground --kill-after=5s 90s ffprobe "$@" || rc=$?
+    if (( rc == 124 || rc == 137 )); then
+        touch "$TEMP_DIR/.probe-timeout"
+        echo "FFprobe timed out after 90 seconds." >&2
+        kill -USR1 "$$"
+    fi
+    return "$rc"
+}
+trap 'exit 124' USR1
 RF_CACHE_FILE="$DATA/.lab/rf-tuned.tsv"
 # Shared TV jobs use the coordinator's cache and verified output feedback.
 SHARED_SERIES="${20:-0}"

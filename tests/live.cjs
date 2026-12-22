@@ -128,7 +128,24 @@ const assert=require('node:assert/strict')
    const {action,job}=r.request().postDataJSON()
    commands.push([action,job])
    if(action==='pause')second.paused=!second.paused
-   if(action==='stop')Object.assign(example,{active:second,others:[],running:false})
+   if(action==='stop'){
+    Object.assign(example,{active:second,others:[],running:false,queuePause:'An encode was stopped manually.'})
+    example.settings.queue=[first.id]
+    example.settings.auto=true
+    example.destination.mode='replace'
+   }
+   if(action==='resumeQueue'){
+    assert.equal(r.request().postDataJSON().confirmReplacement,true)
+    const failed={...first,status:'Failed',detail:'Encoder failed',at:Date.now()}
+    Object.assign(example,{running:true,queuePause:'',history:[failed],retryable:[failed.job]})
+    example.settings.queue=[]
+   }
+   if(action==='retryFailed'){
+    const body=r.request().postDataJSON()
+    assert.deepEqual(body.jobs,[first.job])
+    assert.equal(body.confirmReplacement,true)
+    example.retryable=[]
+   }
    example.rev+='1'
    return r.fulfill({json:example})
   })
@@ -157,6 +174,18 @@ const assert=require('node:assert/strict')
   assert.equal(await streams.count(),1)
   assert.equal(await local.getAttribute('data-job'),second.job)
   assert.deepEqual(commands,[['pause',second.job],['pause',second.job],['stop',first.job]])
+  await streamPage.getByText('An encode was stopped manually.').waitFor()
+  await streamPage.getByRole('button',{name:'Resume queue'}).click()
+  await streamPage.locator('dialog button.danger').click()
+  await streamPage.locator('.queue-alert').waitFor({state:'hidden'})
+  assert.equal(commands.at(-1)[0],'resumeQueue')
+  assert.equal(await local.getAttribute('data-job'),second.job)
+  await streamPage.click('nav [href="#history"]')
+  await streamPage.locator('[data-action=retryFailed]').click()
+  await streamPage.getByText(/Idle encoders can start immediately/).waitFor()
+  await streamPage.getByRole('button',{name:'Retry & replace'}).click()
+  await streamPage.waitForURL('**/#queue')
+  assert.equal(commands.at(-1)[0],'retryFailed')
   await streamPage.click('nav [href="#dashboard"]')
   await streamPage.waitForSelector('.storage-panel')
   assert.equal(await streams.count(),1)

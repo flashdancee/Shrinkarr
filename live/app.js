@@ -504,8 +504,9 @@ function refreshResources(){
  }
 }
 function sidebar(){
- const warnings=state.history.filter(h=>!h.cleared&&hasWarning(h)).length
- const link=p=>`<a href="#${p.toLowerCase().replace(' ','-')}" title="${p}" aria-label="${p}" ${page()===p?'aria-current="page"':''}>${icon(p.toLowerCase(),20)}<span>${p}</span>${p==='Queue'?`<b>${state.queue.length}</b>`:p==='History'&&warnings?`<b class="warning-count" title="Playback warnings">${warnings}</b>`:''}</a>`
+ const failed=new Set(state.retryable)
+ const warnings=state.history.filter(h=>!h.cleared&&(hasWarning(h)||failed.has(h.job))).length
+ const link=p=>`<a href="#${p.toLowerCase().replace(' ','-')}" title="${p}" aria-label="${p}" ${page()===p?'aria-current="page"':''}>${icon(p.toLowerCase(),20)}<span>${p}</span>${p==='Queue'?`<b>${state.queue.length}</b>`:p==='History'&&warnings?`<b class="warning-count" title="Playback warnings and failed jobs">${warnings}</b>`:''}</a>`
  $('#sidebar').innerHTML=`<div class="brand"><img src="assets/shrinkarr.svg" alt="Shrinkarr"><img class="symbol" src="assets/mark.svg" alt="Shrinkarr"></div>
  <nav>${pages.slice(0,6).map(link).join('')}<hr>${pages.slice(6,-1).map(link).join('')}<hr>${link('Settings')}</nav>
  <a class="system"><div></div>
@@ -533,8 +534,23 @@ function stats(){
  return '<div class="stats">'+cards.map(([name,sym,val,color])=>
   `<div class="stat card" style="--accent:${color}"><div>${icon(sym,19)}${name}</div><strong>${val}</strong></div>`).join('')+'</div>'
 }
+function queueNotice(){
+ if(state.preview||state.active?.preview)return ''
+ const jobs=state.active?[state.active,...(state.others||[])]:[]
+ const paused=jobs.some(a=>a.paused)
+ if(!state.queue.length||(!paused&&(state.running||(!jobs.length&&!state.queuePause))))return ''
+ const hint=paused?'Resume the paused encode first.':jobs.some(a=>a.cancelled)?'Waiting for the stopped encode to close.':
+  scanInfo.running?'Wait for the library scan to finish.':!state.auto?'Wait for me is on. Start the next title manually.':''
+ const resume=jobs.length&&!hint&&!state.running
+ return `<section class="queue-alert" role="alert">${icon('alert',22)}
+  <div><strong>New assignments paused.</strong>
+  ${state.queuePause?`<p>${escapeText(state.queuePause)}</p>`:''}
+  <p>${hint||(jobs.length?'Active encodes can finish. Resume to assign waiting titles.':'Start the queue when you’re ready.')}</p>
+  ${state.retryable?.length?'<a href="#history">Review failed jobs in History</a>':''}</div>
+  ${resume?button('resumeQueue','Resume queue','play','primary'):''}</section>`
+}
 function active(){
- return state.preview?comparisonCard():clusterRun()?clusterCards():encoderCard()
+ return queueNotice()+(state.preview?comparisonCard():clusterRun()?clusterCards():encoderCard())
 }
 function readyLabel(){
  return state.queue.length&&state.starting?.length===0?'Waiting for compatible encoder':'Encoder ready'
@@ -627,10 +643,11 @@ function beginEncode(action){
   toast('Save the queue destination before starting.')
   return
  }
- if(!replacing())return command(action,'Starting FFmpeg…')
+ const resume=action==='resumeQueue'
+ if(!replacing())return command(action,resume?'Queue resumed':'Starting FFmpeg…')
  const id=action==='approve'?state.preview.id:state.queue[0]
  const count=state.auto?new Set([id,...state.queue]).size:1
- modal('Archive and replace?',`<p>${count===1?'This job will replace the source':'This run will replace up to '+count+' source files'} after verification. The queue starts with</p>
+ modal(resume?'Resume queue and replace?':'Archive and replace?',`<p>${count===1?'This job will replace the source':'This run will replace up to '+count+' source files'} after verification. The queue starts with</p>
  <strong>${escapeText(filePath(catalog[id]))}</strong><p>Originals will be kept for manual deletion in</p>
  <strong>${escapeText(dest.archive)}</strong>
  <p>Non-MKV files change to .mkv. Jellyfin may treat these as new items. Replacement requires write access to the media folder.</p>`,
@@ -1284,6 +1301,21 @@ async function loadLog(){
  }finally{view.loading=false}
 }
 
+function retryFailed(){
+ const jobs=state.retryable
+ if(!jobs?.length)return
+ const replace=state.running&&state.auto&&replacing()
+ const selectedJobs=new Set(jobs)
+ const titles=state.history.filter(h=>selectedJobs.has(h.job)).map(h=>media(catalog[h.id])).join('')
+ modal('Retry failed jobs?',`<p>Add ${jobs.length===1?'one file':jobs.length+' files'} to the end of the queue using current profiles.
+  ${state.running&&state.auto?'Idle encoders can start immediately.':'This won’t start the queue.'}</p>
+  <div class="retry-list">${titles}</div>
+  ${replace?`<p>Verified, smaller encodes will replace these files. Non-MKV files change to .mkv. Originals will be archived in</p><strong>${escapeText(state.destination.archive)}</strong>`:''}`,
+  'retryFailed',replace?'Retry & replace':'Add to queue','',replace)
+ const form=dialog.querySelector('form')
+ form.dataset.rev=rev
+ form.dataset.payload=JSON.stringify({jobs,confirmReplacement:!!replace})
+}
 function historyPage(){
  const visible=state.history.filter(h=>!h.cleared),cleared=state.history.length-visible.length
  const count=visible.filter(hasWarning).length
@@ -1294,6 +1326,7 @@ function historyPage(){
  const rows=state.history.filter(shown),locked=rows.filter(pending).length
  return historyStats()+`<section class="card tablecard" data-log-list="${clearedOnly?'restoreHistory':'clearHistory'}">
  <div class="sectionhead history-heading"><h2>${clearedOnly?'Cleared jobs':'Recent jobs'}</h2>
+ ${!clearedOnly&&!warningsOnly&&state.retryable?.length?button('retryFailed','Retry failed jobs · '+state.retryable.length,'play'):''}
  ${count&&!clearedOnly?button('filterWarnings',warningsOnly?'Show all jobs':'Playback warnings · '+count,'alert','plain'):''}
  ${cleared?button('showCleared',clearedOnly?'Recent jobs':'Cleared · '+cleared,'','plain'):''}</div>
  ${rows.length>locked?logTools(warningsOnly||locked>0,clearedOnly):''}
@@ -1303,7 +1336,7 @@ function historyPage(){
  if(!shown(h))return ''
  const m=catalog[h.id]
  return `<div class="jobrow"><div class="job-pick"><input type="checkbox" data-log-pick value="${escapeText(h.job)}" aria-label="Select ${escapeText(m.title+' '+m.subtitle)}" ${pending(h)?'disabled':''}>${media(m)}</div><div>${new Date(h.at).toLocaleString()}<small>${h.machine?escapeText(h.machine)+' · ':''}${size(m.size)} ${h.out&&!h.healthReview?'→ '+size(h.out)+' · '+Math.abs(Math.round(100*(1-h.out/m.size)))+'% '+(h.out<m.size?'smaller':'larger'):''}</small></div>
- <span class="badge ${h.status==='Completed'?'b0':'b2'}">${h.status}</span>
+ <span class="badge ${h.status==='Completed'?'b0':h.status==='Failed'?'failed-job':'b2'}">${h.status}</span>
  ${tool('details','Job details','log',i,'plain')}${playbackWarning(h,'history',i)}<p>${escapeText(h.detail)}</p></div>`
  }).join('')}</section>`
 }
@@ -1539,7 +1572,7 @@ function queueNodeStatus(){
  const forecast=!state.active&&!state.preview&&state.queue.length&&state.starting
  const count=state.starting?.length||0
  const summary=state.active?active+' working':forecast?count?count+' will start':'First title blocked':nodes.filter(w=>w.enabled&&w.online).length+' ready'
- const note=state.preview?'Review the preview before starting.':state.active&&!state.running?'New assignments paused.':
+ const note=state.preview?'Review the preview before starting.':
    forecast&&!count?'No enabled node can take the first title. Check the encoder and shared media folder.':
    !state.auto?'Wait for me is on. One title runs at a time.':
    forecast&&state.tune&&state.queue.some(id=>catalog[id].type==='TV')?'One node samples each series and profile. Other nodes can start matching episodes as soon as the quality is set.':''
@@ -1757,7 +1790,7 @@ function clusterReadouts(nodes){
  return `<div class="cluster-metrics">${metrics.map(([symbol,label,value,hint])=>
   `<div title="${hint||label}"><small>${icon(symbol,16)}${label}</small><strong>${value}</strong></div>`).join('')}</div>
   ${idle.length?`<div class="standby-nodes">${idle.map(w=>`<span>${escapeText(w.name)} ${nodeBadge(w)} ${heartbeat(w)}</span>`).join('')}</div>`:''}
-  ${!state.running?'<p>New assignments paused.</p>':!state.auto?'<p>Wait for me is on. One title runs at a time.</p>':
+  ${!state.running?'':!state.auto?'<p>Wait for me is on. One title runs at a time.</p>':
     state.samplingWait?`<p>${state.samplingWait===1?'1 episode is':state.samplingWait+' episodes are'} waiting for series sampling to finish.</p>`:''}`
 }
 function clusterCards(){
@@ -2010,6 +2043,8 @@ document.addEventListener('click',e=>{
  case 'adjust':dialog.close();editTitle(id);break
  case 'discard':dialog.close();command('discard','Preview discarded. Queue unchanged.');break
  case 'start':beginEncode('start');break
+ case 'resumeQueue':beginEncode('resumeQueue');break
+ case 'retryFailed':retryFailed();break
  case 'manager':manageConnection(f,e.submitter?.value||'save',data);return
  case 'cleanupPolicy':editCleanup();break
  case 'cleanStorage':confirmCleanup(el.dataset.id);break
@@ -2149,6 +2184,11 @@ document.addEventListener('submit',e=>{
  case 'destination':
   command('destination','Queue destination saved',null,{mode:data.mode,folder:data.folder})
   return
+ case 'retryFailed':
+  dialog.close()
+  if(f.dataset.rev!==rev)return toast('Queue changed. Review the failed jobs again.')
+  command(task,'Failed jobs added to the queue',()=>location.hash='queue',JSON.parse(f.dataset.payload))
+  return
  case 'appendConfirmed':
   dialog.close()
   if(f.dataset.rev!==rev)return toast('Queue changed. Review the selection and try again.')
@@ -2158,7 +2198,7 @@ document.addEventListener('submit',e=>{
  case 'confirmReplacement':
   dialog.close()
   if(f.dataset.rev!==rev)return toast('Queue changed. Review the destination and start again.')
-  command(f.dataset.id,'Starting FFmpeg…',null,{confirmReplacement:true})
+  command(f.dataset.id,f.dataset.id==='resumeQueue'?'Queue resumed':'Starting FFmpeg…',null,{confirmReplacement:true})
   return
  case 'changeLogs':
   dialog.close()
