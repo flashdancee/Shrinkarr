@@ -20,5 +20,5 @@ ARG JT_REVISION=""
 ENV JT_REVISION=${JT_REVISION}
 LABEL org.opencontainers.image.licenses="GPL-3.0-only"
 USER 1000:1000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/',timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python3 -c "import http.client; c=http.client.HTTPConnection('127.0.0.1',8765,timeout=3); c.request('GET','/'); assert c.getresponse().status<400"
 ENTRYPOINT ["./run.sh"]

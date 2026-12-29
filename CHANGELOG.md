@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed probe cancellation hangs on remote workers, immediate sampling abort on FFprobe timeouts, and deleted movie/season folder isolation during queued runs.
+- Fixed SMB/CIFS/non-POSIX publication failures on `fchmod`, added `SIGTERM` cleanup on the coordinator, moved 4 MB worker upload disk writes and scrypt password verification off global locks, and added a circuit breaker when a worker fails three distinct files in a row.
+- Fixed English audio/subtitle matching for BCP-47 tags (`en`, `en-us`, `en-gb`), skipped unmuxable subtitle codecs in MKV output, tightened `AD` descriptive-track detection to uppercase, fixed Sonarr/Radarr ancestor folder collisions, hardened cgroup/state-file recovery, and added automatic pruning for long-unavailable catalog and health records.
+- Fixed frontend search, sorting and double-escaping for titles containing quotes or ampersands, added `401` session-expiry handling and safe JSON parsing across all UI requests, fixed a tab-switch null error in Library Health track loading, removed dead code, and hardened the Docker healthcheck and CI syntax checks.
 - Automatic queues retry timed-out FFprobe checks up to twice, preferring another available encoder. Encode probes now have a 90-second timeout. Update workers for timeout reporting and heartbeats during slow probes.
 - Individual file failures appear in History and let other jobs continue. Use **Retry failed jobs** to review and requeue eligible files.
 - Queue and Dashboard explain why assignments paused. Use **Resume queue** while other encodes are still running. Storage and publication failures pause new assignments.
