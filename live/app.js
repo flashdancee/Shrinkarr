@@ -30,7 +30,8 @@ function button(action,label,symbol='',cls='',id=''){
  return `<button type="button" class="${cls}" data-action="${action}" data-id="${id}">${symbol?icon(symbol):''}${label}</button>`
 }
 function tool(action,label,symbol,id='',cls=''){
- return `<button type="button" class="tool ${cls}" data-action="${action}" data-id="${id}" aria-label="${label}" title="${label}">${icon(symbol,19)}</button>`
+ const safe=escapeText(label)
+ return `<button type="button" class="tool ${cls}" data-action="${action}" data-id="${id}" aria-label="${safe}" title="${safe}">${icon(symbol,19)}</button>`
 }
 function options(list,value){
  return list.map(item=>`<option ${item==value?'selected':''}>${item}</option>`).join('')
@@ -278,9 +279,8 @@ async function openFolder(path){
  list.textContent='Opening folder…'
  try{
   const response=await fetch('/api/folders?path='+encodeURIComponent(path)+(input.form.dataset.task==='pickStorage'?'&storage=1':''))
-  const data=await response.json()
+  const data=await readJSON(response)
   if(ticket!==folderTicket||!list.isConnected)return
-  if(!response.ok)throw Error(data.error)
   input.value=data.path
   input.scrollLeft=input.scrollWidth
   const type=input.form.elements.mediaType
@@ -564,8 +564,8 @@ function encoderCard(){
     const h=10+Math.pow(Math.sin(i*.128),2)*45+Math.sin(i*.6)*12+Math.cos(i*3.45)*7
     return `<i style="height:${Math.max(7,h)}%"></i>`
    }).join('')}</div>
-   <h2>${next?next.title:'Media library'}</h2>
-   <div class="format">${next?next.subtitle+' · '+formatName(plan(next.id)):available().length+' files · '+size(available().reduce((sum,m)=>sum+m.size,0))}</div>
+   <h2>${next?escapeText(next.title):'Media library'}</h2>
+   <div class="format">${next?escapeText(next.subtitle)+' · '+formatName(plan(next.id)):available().length+' files · '+size(available().reduce((sum,m)=>sum+m.size,0))}</div>
    <div class="row">${next?button('start','Start queue','play','primary')+previewButton(next.id):button('add','Select titles','library','primary')}
    ${next?button('add','Add titles','plus'):''}</div></section>`
  }
@@ -574,8 +574,8 @@ function encoderCard(){
  ${artwork?`<img class="backdrop" alt="" src="${thumbUrl(m)}">`:''}
  <div class="transport">${tool('pause',a.paused?'Resume encode':'Pause encode',a.paused?'play':'pause')}${tool('stop','Stop encode','stop')}</div>
  <div class="eyebrow">${icon('wave',21)}<span id="stage"></span></div>
- <h2>${m.title} <span>${m.subtitle}</span></h2>
- <div class="format">${m.width}×${m.height} ${m.codec} ${m.hdr?'<b>HDR</b>':''} ${icon('arrow',17)} ${formatName(a.profile)} <b>${encoderNames[a.profile.encoder]}</b></div>
+ <h2>${escapeText(m.title)} <span>${escapeText(m.subtitle)}</span></h2>
+ <div class="format">${m.width}×${m.height} ${escapeText(m.codec)} ${m.hdr?'<b>HDR</b>':''} ${icon('arrow',17)} ${formatName(a.profile)} <b>${encoderNames[a.profile.encoder]}</b></div>
  <div class="configline">${escapeText(a.machine||state.metrics.machine||'')} · ${a.preview?'Preview · ':''}${a.profile.name} · ${a.tune?a.profile.min+'–'+a.profile.max+' kbps'+(highProfile(a.profile)?' video':' overall'):'Fixed quality '+a.profile.rf}</div>
  <div class="progressrow"><strong id="pct"></strong><span>${icon('speed',17)}<span id="fps"></span></span><span>${icon('clock',16)}<span id="eta"></span></span>
  ${button('log','View log','log','plain')}</div>
@@ -602,7 +602,7 @@ function progress(){
  $('#fps').textContent=a.paused?'—':a.fps||'—'
 }
 function media(m){
- return `<div class="media" title="${escapeText(filePath(m))}">${art(m)}<div><strong>${m.title}</strong><small>${m.subtitle}</small></div></div>`
+ return `<div class="media" title="${escapeText(filePath(m))}">${art(m)}<div><strong>${escapeText(m.title)}</strong><small>${escapeText(m.subtitle)}</small></div></div>`
 }
 function badge(i){
  return `<span class="badge b${state.profiles[i].base??i}">${state.profiles[i].name}</span>`
@@ -667,7 +667,7 @@ function queue(full=false){
  const m=catalog[id], p=plan(id)
  return `<tr data-row="${id}" draggable="true">
  <td><div class="row"><span class="grip">${icon('grip',18)}</span>${media(m)}</div></td>
- <td>${m.width}×${m.height} <small>${m.codec}${m.hdr?' HDR':''}</small></td>
+ <td>${m.width}×${m.height} <small>${escapeText(m.codec)}${m.hdr?' HDR':''}</small></td>
  <td>${size(m.size)}<small>${savings(m)==null?'':savingText(m)+' est. saved'}</small></td>
  <td><button class="bare" data-action="edit" data-id="${id}">${badge(profileId(id))}</button></td>
  <td>${formatName(p)}${full?`<small>${p.min}–${p.max} kbps</small>`:''}</td>
@@ -729,7 +729,7 @@ function resolutionClass(m){
 function sourceCell(m,mixed=false){
  const tier=resolutionClass(m)
  const label=tier==null?'Unknown':tier===0?'Below 720p':tier===2160?'4K':tier+'p'
- const codec=m.codec+(m.hdr?' HDR':'')
+ const codec=escapeText(m.codec)+(m.hdr?' HDR':'')
  if(!hasDimensions(m))return `<td>${label}<small>${tier==null?'':"Filename · "}${codec}</small></td>`
  return `<td>${m.width}×${m.height}<small>${mixed?'Mixed sources':label+' · '+codec}</small></td>`
 }
@@ -812,8 +812,8 @@ function bitrateCell(kbps,peak=false){
  return `<td title="${title}">${(kbps/1000).toFixed(1)} Mbps${peak?'<small>Peak</small>':''}</td>`
 }
 function episodeRow(m,child){
- const label=child?`<span class="episode-name">${m.subtitle}</span>`:media(m)
- return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${m.title} ${m.subtitle}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}${audioBadge(m.audioIssue)}${m.reviewSource?'<span class="badge b2">Check source</span>':''}</div></td>
+ const label=child?`<span class="episode-name">${escapeText(m.subtitle)}</span>`:media(m)
+ return `<tr class="${child?'episode':'movie'}"><td><div class="row"><input type="checkbox" aria-label="Select ${escapeText(m.title+' '+m.subtitle)}" data-select="${m.id}" ${selected.has(m.id)?'checked':''}>${label}${audioBadge(m.audioIssue)}${m.reviewSource?'<span class="badge b2">Check source</span>':''}</div></td>
  ${sourceCell(m)}<td>${size(m.size)}</td>${bitrateCell(m.kbps)}
  <td>${savingText(m)}</td><td>${badge(profileId(m.id))}</td>
  <td>${tool('edit','Title settings for '+m.title+' '+m.subtitle,'edit',m.id,'plain')}</td></tr>`
@@ -825,8 +825,8 @@ function groupRow(g){
  const idx=Math.min(episodePage.get(g.id)||0,Math.ceil(count/EPISODES)-1)
  const sub=count+(count===1?' episode':' episodes')+(g.files.some(f=>f.audioIssue)?' · Review audio':'')+(g.files.some(f=>f.reviewSource)?' · Check source':'')+(n?' · '+n+' selected':'')
  const header=`<tr class="series-row" data-group="${g.id}"><td><div class="row">
- <input type="checkbox" data-series="${g.id}" aria-label="Select ${count} matching episodes of ${m.title}" ${n===count?'checked':n?'data-partial':''}>
- <button type="button" class="bare series-toggle" data-action="expand" data-id="${g.id}" aria-expanded="${open}" aria-label="${open?'Collapse':'Expand'} ${m.title}">
+ <input type="checkbox" data-series="${g.id}" aria-label="Select ${count} matching episodes of ${escapeText(m.title)}" ${n===count?'checked':n?'data-partial':''}>
+ <button type="button" class="bare series-toggle" data-action="expand" data-id="${g.id}" aria-expanded="${open}" aria-label="${open?'Collapse':'Expand'} ${escapeText(m.title)}">
  ${icon('chevron',17)}${media({...m,subtitle:sub})}</button></div></td>
  ${sourceCell(s,g.mixed)}
  <td>${size(g.size)}</td>${bitrateCell(g.peak.kbps,count>1)}
@@ -1018,8 +1018,7 @@ async function loadEvents(){
  eventLoading=true
  try{
   const response=await fetch('/api/events')
-  if(!response.ok)throw Error()
-  eventData=await response.json()
+  eventData=await readJSON(response)
   drawEvents()
  }catch{
   if($('#eventStatus'))$('#eventStatus').textContent='Could not load events. Retrying…'
@@ -1031,7 +1030,7 @@ function logsPage(){
  const current=jobs.find(h=>h.job===chosenLog)||jobs[0]
  const menu=jobs.map(h=>{
   const m=catalog[h.id]
-  return `<option value="${h.job}" ${h===current?'selected':''}>${h.replacement?escapeText(replacementState(h.replacement)[2])+' · ':hasWarning(h)?'⚠ Review playback · ':''}${h.status||'Running'} · ${m.title} · ${m.subtitle} · ${new Date(h.at).toLocaleString()}</option>`
+  return `<option value="${h.job}" ${h===current?'selected':''}>${h.replacement?escapeText(replacementState(h.replacement)[2])+' · ':hasWarning(h)?'⚠ Review playback · ':''}${escapeText(h.status||'Running')} · ${escapeText(m.title)} · ${escapeText(m.subtitle)} · ${new Date(h.at).toLocaleString()}</option>`
  }).join('')
  const devices=['qsv','radeon','nvenc'].map(k=>{
   const gpu=hardware[k]||{}
@@ -1095,6 +1094,7 @@ async function reviewClips(key){
   try{
    const response=await fetch('/api/review',{method:'POST',signal:controller.signal,
     headers:{'Content-Type':'application/json'},body:JSON.stringify({job,report,index:Number(n),copy:copies[index]})})
+   if(response.status===401)return location.reload()
    if(!response.ok)throw Error()
    const blob=await response.blob()
    if(!panel.open)return
@@ -1245,7 +1245,7 @@ function playbackSummary(){
  if(!jobs.length)return ''
  const m=catalog[jobs[0].id]
  return `<section class="review summary-review"><strong>${icon('alert')}Review playback · ${jobs.length} ${jobs.length===1?'job':'jobs'}</strong>
- <span>${m.title} · ${m.subtitle}${jobs.length>1?' and '+(jobs.length-1)+' more':''}</span>
+ <span>${escapeText(m.title)} · ${escapeText(m.subtitle)}${jobs.length>1?' and '+(jobs.length-1)+' more':''}</span>
  ${button('reviewHistory','View warnings','chevron','plain')}</section>`
 }
 function logViewer(h,info=''){
@@ -1290,11 +1290,13 @@ async function loadLog(){
  view.loading=true
  try{
   const res=await fetch('/api/log?job='+job+'&version='+(view.logData?.version||''))
-  const data=await res.json()
-  if(!res.ok){
+  if(res.status===401)return location.reload()
+  let data=null
+  try{data=await res.json()}catch{}
+  if(!res.ok||!data){
    view.logData={summary:true,text:[...(h.log||[]),h.detail].filter(Boolean).join('\n')}
   }else if(data.text!==undefined)view.logData=data
-  if(!res.ok||data.text!==undefined)drawLog(view)
+  if(!res.ok||data?.text!==undefined)drawLog(view)
   view.done=!!h.status
  }catch{
   view.querySelector('.log-caption').textContent='Unable to load log. Retrying…'
@@ -1365,9 +1367,7 @@ function managerSettings(){
 }
 async function managerRequest(body){
  const response=await fetch('/api/replacements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- const data=await response.json()
- if(!response.ok)throw Error(data.error)
- return data
+ return readJSON(response)
 }
 async function manageConnection(form,action,fields){
  const service=form.dataset.service
@@ -1521,8 +1521,7 @@ async function connection(action){
  buttons.forEach(el=>el.disabled=true)
  try{
   const res=await fetch('/api/jellyfin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-  const data=await res.json()
-  if(!res.ok)throw Error(data.error)
+  const data=await readJSON(res)
   serial++
   jellyfin=data
   if(form.isConnected&&['connect','disconnect','tmdbConnect','tmdbDisconnect'].includes(action)){
@@ -1714,8 +1713,7 @@ async function configureWorker(action,id,extra={}){
  busy=true
  try{
   const res=await fetch('/api/workers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,...extra})})
-  const data=await res.json()
-  if(!res.ok)throw Error(data.error||'Could not update worker')
+  const data=await readJSON(res)
   state.pool=data.pool
   refreshResources()
   if(dialog.open&&!data.token)dialog.close()
@@ -1812,9 +1810,9 @@ function streamCard(w){
    <div class="stream-machine"><strong>${icon('pc',16)}${escapeText(w.name)}</strong><small></small></div>
    <div class="actions">${control('pause')}${control('stop')}</div>
   </div>
-  <h2 title="${m.title}">${m.title}</h2>
-  <div class="stream-sub">${m.subtitle} · ${escapeText(p.name)}</div>
-  <div class="format">${m.width}×${m.height} ${m.codec} ${icon('arrow',15)} ${formatName(p)} <b>${encoderNames[p.encoder]}</b></div>
+  <h2 title="${escapeText(m.title)}">${escapeText(m.title)}</h2>
+  <div class="stream-sub">${escapeText(m.subtitle)} · ${escapeText(p.name)}</div>
+  <div class="format">${m.width}×${m.height} ${escapeText(m.codec)} ${icon('arrow',15)} ${formatName(p)} <b>${encoderNames[p.encoder]}</b></div>
  </div>
  <div class="stream-body">
   <div class="row stream-progress"><span class="eyebrow">${icon('wave',18)}<span></span></span><strong></strong></div>
@@ -1878,7 +1876,7 @@ function settings(){
  ${workerPanel()}
  ${managerSettings()}
  ${artworkSettings()}
- <section class="card block"><h2>Project storage</h2><p><a href="#queue">Configure the destination in Queue</a><br>Job logs and cache · /app/data/.lab/</p></section>`
+ <section class="card block"><h2>Project storage</h2><p><a href="#queue">Configure the destination in Queue</a><br>Job logs and cache · ${escapeText((state.pool?.storage?.path||'').replace(/\/jobs\/?$/,'')||'/app/data/.lab')}/</p></section>`
 }
 function render(){
  popup.hidden=true
@@ -2045,7 +2043,6 @@ document.addEventListener('click',e=>{
  case 'start':beginEncode('start');break
  case 'resumeQueue':beginEncode('resumeQueue');break
  case 'retryFailed':retryFailed();break
- case 'manager':manageConnection(f,e.submitter?.value||'save',data);return
  case 'cleanupPolicy':editCleanup();break
  case 'cleanStorage':confirmCleanup(el.dataset.id);break
  case 'workerAdd':modal('Add worker','<label>Worker name<input name="name" required maxlength="40" placeholder="Encoder 2" autocomplete="off"></label><p>Generate a private token for one machine. Each worker connects to this coordinator and reports its verified encoders.</p><small role="status"></small>','addWorker','Generate token');break
@@ -2054,7 +2051,7 @@ document.addEventListener('click',e=>{
  case 'workerToggle':configureWorker('enable',el.dataset.id,{enabled:!state.pool.workers.find(w=>w.id===el.dataset.id).enabled});break
  case 'workerLog':log(a);break
  case 'pause':command('pause','',null,{job:a.job});break
- case 'stop':modal('Stop encoding?',`<p>${a.preview?'The queue will remain unchanged.':catalog[a.id].title+' will return to the front of the queue.'} The partial output will be discarded.</p>`,'stop','Stop encode',a.job,true);break
+ case 'stop':modal('Stop encoding?',`<p>${a.preview?'The queue will remain unchanged.':escapeText(catalog[a.id].title)+' will return to the front of the queue.'} The partial output will be discarded.</p>`,'stop','Stop encode',a.job,true);break
  case 'clearPicked':case 'clearShown':confirmLogChange(el);break
  case 'showCleared':clearedOnly=!clearedOnly;warningsOnly=false;render();break
  case 'reviewHistory':clearedOnly=false;warningsOnly=true;location.hash='history';break

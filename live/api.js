@@ -3,6 +3,15 @@ let connections={}
 let hardware={},scanInfo={}
 let state,catalog={},catalogRev='',jellyfin={},rev='',busy=false,serial=0
 const escapeText=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
+async function readJSON(response){
+ if(response.status===401){location.reload();throw Error('Sign in to continue.')}
+ const text=await response.text()
+ let data=null
+ try{data=text?JSON.parse(text):null}catch{}
+ if(!response.ok)throw Error(data?.error||`Server returned HTTP ${response.status}`)
+ if(data===null)throw Error('Invalid server response.')
+ return data
+}
 function profileId(id){
  return state.choices[id] ?? state.saved[catalog[id].scope]?.index ?? state.defaults[catalog[id].type]
 }
@@ -23,11 +32,6 @@ function accept(data){
  if(data.items){
   catalogRev=data.catalogRev
   catalog=data.items
-  for(const m of Object.values(catalog)){
-   m.title=escapeText(m.title)
-   m.subtitle=escapeText(m.subtitle)
-   m.codec=escapeText(m.codec)
-  }
  }
  if(data.settings){
   state={...data.settings,setupDone:data.setupDone,destination:data.destination,destinationDefaults:data.destinationDefaults,localFolder:data.localFolder,defaultFolder:data.defaultFolder,recent:data.recent,preview:data.preview,history:data.history,overall:data.overall,lastRun:data.lastRun,scanned:data.scanned,errors:data.errors,
@@ -60,9 +64,7 @@ async function command(action,message,after,extra={}){
   const settings={queue,keep,choices,ranges,saved,profiles,defaults,auto,threshold,codecFilter,resolutionFilter,minSavings,tune}
   const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({action,rev,catalogRev,...extra,settings:action==='save'?settings:undefined})})
-  const data=await response.json()
-  if(response.status===401)return location.reload()
-  if(!response.ok)throw Error(data.error)
+  const data=await readJSON(response)
   if(action==='scanFolder')pendingSource=data.scanInfo.folder
   accept(data)
   if((action==='pauseScan'||action==='resumeScan')&&scanInfo.running)refreshScan()
@@ -83,9 +85,7 @@ async function poll(){
  const ticket=++serial
  try{
   const response=await fetch('/api/state?rev='+rev+'&catalog='+catalogRev,{cache:'no-store'})
-  if(response.status===401)return location.reload()
-  if(!response.ok)throw Error('Server unavailable')
-  const data=await response.json()
+  const data=await readJSON(response)
   if(ticket!==serial||busy)return
   const modeChanged=state?.active&&!!state.pool?.workers.length!==!!data.pool?.workers.length
   const changed=modeChanged||data.rev!==rev||data.scanInfo.running!==scanInfo.running

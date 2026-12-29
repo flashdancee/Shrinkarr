@@ -56,7 +56,11 @@ async function account(action,data={}){
  try{
   if(action==='change'&&data.newPassword!==data.confirm)throw Error('Passwords do not match.')
   const res=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data})})
-  if(!res.ok)throw Error((await res.json()).error)
+  if(!res.ok){
+   let msg=`Server returned HTTP ${res.status}`
+   try{msg=(await res.json()).error||msg}catch{}
+   throw Error(msg)
+  }
   if(action==='logout')return location.reload()
   dialog.close()
   toast('Password changed')

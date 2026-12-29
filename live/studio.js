@@ -2,9 +2,7 @@
 
 async function studioAPI(action,fields={}){
  const response=await fetch('/api/studio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields})})
- const data=await response.json()
- if(!response.ok)throw Error(data.error||'Request failed')
- return data
+ return readJSON(response)
 }
 
 function studioView(name){
@@ -19,7 +17,8 @@ function studioView(name){
  views[name](panel).catch(e=>panel.textContent=e.message)
 }
 
-const studioLabel=m=>m?m.title+' · '+m.subtitle:'Unavailable'
+const studioLabel=m=>m?escapeText(m.title+' · '+m.subtitle):'Unavailable'
+const studioSearchText=m=>m?m.title+' '+m.subtitle+' '+m.path:''
 const studioSize=n=>(n<0?'−':'')+size(Math.abs(n))
 const studioStats=values=>`<div class="st-stats">${values.map(([name,value])=>`<div><span>${name}</span><strong>${value}</strong></div>`).join('')}</div>`
 const studioHero=(label,title,desc,body='')=>`<section class="card st-hero"><b>${label}</b><h2>${title}</h2><p>${desc}</p>${body}</section>`
@@ -39,7 +38,7 @@ async function qualityLab(panel){
  <p id="benchStatus" role="status"></p></section><div id="benchResults"></div>`
  const select=panel.querySelector('select'),search=panel.querySelector('[type=search]')
  search.oninput=()=>{
-  const matches=files.filter(m=>(studioLabel(m)+' '+m.path).toLowerCase().includes(search.value.toLowerCase()))
+  const matches=files.filter(m=>studioSearchText(m).toLowerCase().includes(search.value.toLowerCase()))
   select.innerHTML=matches.slice(0,200).map(m=>`<option value="${m.id}">${studioLabel(m)} · ${m.width}×${m.height}</option>`).join('')||'<option value="">No matching sources</option>'
  }
  search.oninput()
@@ -208,6 +207,7 @@ function reviewAudio(id,getTracks){
   try{
    const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},signal:current.controller.signal,
     body:JSON.stringify({health:id,index:'audio',track,start,preview:current.preview})})
+   if(res.status===401)return location.reload()
    if(!res.ok)throw Error()
    const blob=await res.blob()
    if(!panel.open||request!==current)return
@@ -394,8 +394,13 @@ async function libraryHealth(panel){
    if(!row.audioIssue||row.tracks||row.audioIssue==='missing')continue
    if(!panel.isConnected||seq!==generation||view!=='review')return
    const box=panel.querySelector('[data-tracks="'+row.id+'"]')
-   try{box.innerHTML=trackTable(await getTracks(row))}
-   catch{box.textContent='Could not read tracks. Select Review audio to retry.'}
+   if(!box)continue
+   try{
+    const html=trackTable(await getTracks(row))
+    if(box.isConnected&&seq===generation)box.innerHTML=html
+   }catch{
+    if(box.isConnected&&seq===generation)box.textContent='Could not read tracks. Select Review audio to retry.'
+   }
   }
  }
  let offset=0,audioOnly=false,view='plan',info,seqPlan=0,previewTimer,timer,valid=false,fetching=false
@@ -553,9 +558,10 @@ async function libraryHealth(panel){
    if(d.recheck){await recheckAudio(d.recheck);return await refresh()}
    if(d.file&&d.index==='audio'){
     const row=findings.get(d.file)
-    reviewAudio(d.file,()=>getTracks(row))
+    if(row)reviewAudio(d.file,()=>getTracks(row))
    }else if(d.file){
     const res=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({health:d.file,index:+d.index})})
+    if(res.status===401)return location.reload()
     if(!res.ok)throw Error('Clip unavailable. Check the source file.')
     const url=URL.createObjectURL(await res.blob())
     modal('Review playback',`<video src="${url}" controls autoplay style="width:100%"></video>`)

@@ -488,3 +488,21 @@ test('History shows the retry action only for eligible failures in recent jobs',
  assert.doesNotMatch(run('clearedOnly=true;historyPage()'),/Retry failed jobs/)
  assert.doesNotMatch(run('clearedOnly=false;state.retryable=[];historyPage()'),/Retry failed jobs/)
 })
+
+test('titles with quotes, ampersands and angle brackets remain searchable and escape cleanly without double-escaping',()=>{
+ const run=load()
+ run(`
+  accept({items:{
+   10:{id:10,title:"Bob's & <Burgers>",subtitle:"S01E01 · Tom & Jerry",width:1920,height:1080,size:2,kbps:5000,min:22,path:"10.mkv",available:true,type:"TV",scope:"a",codec:"H.264",hdr:false}
+  },catalogRev:'r1',scanInfo:{running:false},rev:'v1'})
+  query="Bob's &"
+ `)
+ assert.equal(run('groups().files.length'),1)
+ const html=run('libraryRows()')
+ assert.match(html,/Bob&#39;s &amp; &lt;Burgers&gt;/)
+ assert.doesNotMatch(html,/&amp;amp;|&amp;#39;/)
+ run("state.history=[{id:10,status:'Completed',job:'j1',at:123,detail:'ok'}]")
+ const hist=run('historyPage()')
+ assert.match(hist,/aria-label="Select Bob&#39;s &amp; &lt;Burgers&gt; S01E01 · Tom &amp; Jerry"/)
+ assert.doesNotMatch(hist,/&amp;amp;|&amp;#39;/)
+})

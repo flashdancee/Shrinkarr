@@ -26,7 +26,12 @@ async function init(){
   try{
    const body=setup?{action:'setup',code:code.value,newPassword:password.value}:{action:'login',password:password.value}
    const res=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-   if(!res.ok){error.textContent=(await res.json()).error;return}
+   if(!res.ok){
+    let msg='Unable to sign in.'
+    try{msg=(await res.json()).error||msg}catch{}
+    error.textContent=msg
+    return
+   }
    location.reload()
   }catch{error.textContent='Unable to reach the coordinator.'}
   finally{submit.disabled=false}
