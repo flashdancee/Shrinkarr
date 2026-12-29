@@ -38,7 +38,7 @@ def fetch(url,token,route,params,*,image=False):
     parts=urlsplit(url)
     conn=(http.client.HTTPSConnection if parts.scheme=='https' else http.client.HTTPConnection)(
         parts.hostname,parts.port,timeout=4)
-    auth='MediaBrowser Client="Shrinkarr", Device="Local PC", DeviceId="transcodes-lab", Version="0.4", Token="'+token+'"'
+    auth='MediaBrowser Client="Shrinkarr", Device="Shrinkarr", DeviceId="shrinkarr", Version="1.2", Token="'+token+'"'
     try:
         conn.request('GET',parts.path+route+'?'+urlencode(params),headers={'Authorization':auth})
         response=conn.getresponse()
@@ -235,11 +235,14 @@ class ArtworkCache:
         self.used-=self.files.pop(path)
 
     def save(self,path,data):
-        with path.open('xb') as stream:
-            try: stream.write(data)
-            except OSError:
-                path.unlink(missing_ok=True)
-                raise
+        temp=path.with_name('.art-'+secrets.token_hex(8))
+        try:
+            with os.fdopen(os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'wb') as stream:
+                stream.write(data)
+            temp.replace(path)
+        except OSError:
+            temp.unlink(missing_ok=True)
+            raise
         self.used+=len(data)-self.files.pop(path,0)
         self.files[path]=len(data)
         self.trim()
@@ -356,6 +359,32 @@ class Artwork:
         for path in list(self.images.files):
             if path.stem.rsplit('-',1)[-1] in scopes:
                 self.images.discard(path)
+
+    def cached(self,m):
+        """Serve an already-cached image without waiting on slow provider I/O."""
+        c=self.config
+        enabled=c['sources']
+        scope=m['scope']
+        now=time.monotonic()
+        def read(path):
+            if path.is_symlink() or not path.is_file():return None
+            try:
+                data=path.read_bytes()
+                return data or None
+            except OSError:
+                return None
+        token=self.env_token or c['tmdb']
+        if 'tmdb' in enabled and token:
+            data=read(self.cache/('tmdb-'+scope+'.img'))
+            if data:return data
+            if now>=max(self.tmdb_offline,self.tmdb_retry.get(scope,0)):return None
+        if 'jellyfin' in enabled and c['key']:
+            data=read(self.cache/('jf-'+c['version']+'-'+scope+'.webp'))
+            if data:return data
+            if now>=max(self.offline,self.retry.get(scope,0)):return None
+        if 'frame' in enabled:
+            return read(self.cache/(scope+'.webp'))
+        return None
 
     def lookup(self,m):
         enabled=self.config['sources']

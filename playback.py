@@ -43,7 +43,7 @@ def audio_tracks(streams):
             t=tags.get(k,'').strip()
             if not t:continue
             reasons.append(f'{label} “{t[:100]}”.')
-            if description_hint(t) or re.search(r'\b(?:descriptive|AD)\b',t,re.I):described=True
+            if description_hint(t) or re.search(r'(?i:\bdescriptive\b)|\bAD\b',t):described=True
             if re.search(r'\bcommentary\b',t,re.I):commentary=True
         if described:kind='Descriptive'
         elif commentary:kind='Commentary'
@@ -247,7 +247,7 @@ def check_windows(path, history):
         result=subprocess.run([
             'nice','-n','19','ffmpeg','-nostdin','-v','level+warning','-nostats','-progress','pipe:1',
             '-protocol_whitelist','file','-ss',str(start),'-threads','2','-i',str(path),
-            '-t',str(last-start+8),'-map','0:V:0','-map','0:a:0','-f','null','-'
+            '-t',str(last-start+8),'-map','0:V:0','-map','0:a:0?','-f','null','-'
         ],capture_output=True,text=True,errors='replace',timeout=90)
         errors=retained(result.stderr.splitlines())
         kinds=sorted({w['kind'] for w in errors.get('windows',[])})

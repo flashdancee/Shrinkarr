@@ -33,6 +33,7 @@ class DashboardAuth:
         self.file=folder/'admin.json'
         self.bootstrap=folder/'setup-code'
         self.lock=threading.RLock()
+        self.submit_lock=threading.Lock()
         self.sessions={}
         self.failures={}
         self.account=None
@@ -56,15 +57,20 @@ class DashboardAuth:
         return None
 
     def submit(self,body,headers,peer):
-        with self.lock:
-            op=body.get('action')
-            session=self.session(headers)
-            if op=='logout':
+        op=body.get('action')
+        if op=='logout':
+            with self.lock:
+                session=self.session(headers)
                 self.sessions.pop(session,None)
-                return ''
+            return ''
+        with self.submit_lock:
+            with self.lock:
+                session=self.session(headers)
+                account=self.account
+                code=getattr(self,'code',None)
             if op=='change' and not session:
                 raise PermissionError('Sign in again.')
-            if op not in ('setup','login','change') or (op=='setup')!=(self.account is None):
+            if op not in ('setup','login','change') or (op=='setup')!=(account is None):
                 raise ValueError('Reload this page to continue.')
             now=time.monotonic()
             self.failures={ip:[v for v in times if v>now-60] for ip,times in self.failures.items() if times[-1]>now-60}
@@ -73,28 +79,32 @@ class DashboardAuth:
             current=body.get('code' if op=='setup' else 'password')
             if not isinstance(current,str) or len(current)>256:
                 raise ValueError('Enter valid credentials.')
+            # Run CPU-intensive scrypt outside self.lock so active sessions stay responsive.
             if op=='setup':
-                valid=secrets.compare_digest(current.strip().encode(),self.code.encode())
+                valid=code is not None and secrets.compare_digest(current.strip().encode(),code.encode())
             else:
-                valid=secrets.compare_digest(derive(current,self.account['salt']),self.account['hash'])
+                valid=secrets.compare_digest(derive(current,account['salt']),account['hash'])
             if not valid:
                 self.failures.setdefault(peer,[]).append(now)
                 raise PermissionError('Incorrect setup code.' if op=='setup' else 'Incorrect password.')
             self.failures.pop(peer,None)
+            new_account=None
             if op in ('setup','change'):
                 password=body.get('newPassword')
                 if not isinstance(password,str) or not 4<=len(password)<=256 or not password.strip():
                     raise ValueError('Use 4 to 256 characters for the new password.')
                 salt=secrets.token_hex(16)
-                account=dict(format=1,salt=salt,hash=derive(password,salt))
-                private_write(self.file,json.dumps(account))
-                self.account=account
-                self.sessions.clear()
-                if op=='setup':
-                    del self.code
-                    self.bootstrap.unlink(missing_ok=True)
-            self.sessions={k:v for k,v in self.sessions.items() if v>now}
-            if len(self.sessions)>=16: self.sessions.pop(next(iter(self.sessions)))
-            token=secrets.token_urlsafe(32)
-            self.sessions[token]=now+LIFETIME
-            return token
+                new_account=dict(format=1,salt=salt,hash=derive(password,salt))
+                private_write(self.file,json.dumps(new_account))
+            with self.lock:
+                if new_account is not None:
+                    self.account=new_account
+                    self.sessions.clear()
+                    if op=='setup':
+                        if hasattr(self,'code'):del self.code
+                        self.bootstrap.unlink(missing_ok=True)
+                self.sessions={k:v for k,v in self.sessions.items() if v>now}
+                if len(self.sessions)>=16: self.sessions.pop(next(iter(self.sessions)))
+                token=secrets.token_urlsafe(32)
+                self.sessions[token]=now+LIFETIME
+                return token

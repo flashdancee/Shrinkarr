@@ -58,6 +58,19 @@ def manager_item(config,tv,path):
         folder=parts(item.get('path') or '')[-1]
         if folder and folder in local[:-1]:
             matches.append(item)
+    if len(matches)>1:
+        # Narrow down collisions (e.g. a show named after a root folder) by exact path suffix.
+        exact=[]
+        for item in matches:
+            if tv:
+                folder=parts(item.get('path') or '')[-1]
+                # Series directory is either the parent or grandparent (above Season N).
+                if folder in local[-3:-1]:
+                    exact.append(item)
+            elif matches_path(path,item,item.get('movieFile') or {}):
+                exact.append(item)
+        if len(exact)==1:
+            return exact[0]
     require(len(matches)==1,'No unique matching library folder. Check the connection and folder names.')
     return matches[0]
 
@@ -253,7 +266,13 @@ PENDING_IMPORT=('Requested','Waiting for import','Verifying','Retrying import ch
 class Replacements:
     def __init__(self,folder):
         self.file=folder/'integrations.json'
-        self.config=json.loads(self.file.read_text()) if self.file.is_file() else {}
+        self.config={}
+        if self.file.is_file():
+            try:
+                self.config=json.loads(self.file.read_text())
+            except (OSError,ValueError):
+                try:self.file.replace(self.file.with_suffix('.corrupt'))
+                except OSError:pass
         self.lock=threading.Lock()
         self.offers={}
         self.wake=threading.Event()
