@@ -51,11 +51,10 @@ AUDIO_MODE="${14:-auto}"
 PREVIEW="${15:-0}"
 CLIP_AT="${16:-40}"
 [[ "${17:-series}" == file ]] && FILE_SCOPE=1 || FILE_SCOPE=0
-PROFILE_AUDIO=("tv|256|${audio}|dpl2" "movie|256|${audio}|dpl2")
+PROFILE_AUDIO=("tv|256|${audio}|stereo" "movie|256|${audio}|stereo")
 HIGH_AUDIO_POLICY="768|${audio}|5point1"
-AUDIO_DEFAULT_POLICY="256|${audio}|dpl2"
+AUDIO_DEFAULT_POLICY="256|${audio}|stereo"
 HDR_AUDIO_POLICY="448|256|5point1"
-AUDIO_LANGS="eng und"
 NICE_CMD=(nice -n 19)
 command -v ionice >/dev/null && NICE_CMD+=(ionice -c 3)
 profile_target() { printf '%s' "$LAB_TARGET"; }
@@ -193,9 +192,22 @@ video_duration_seconds() {
 }
 
 english_subtitle_count() {
-	ffprobe -protocol_whitelist file -v error -select_streams s -show_entries stream_tags=language \
-		-of default=nw=1:nk=1 -- "$1" |
-		awk 'tolower($0)=="eng" || tolower($0)=="en" {n++} END{print n+0}'
+	ffprobe -protocol_whitelist file -v error -select_streams s \
+		-show_entries stream=codec_name:stream_tags=language \
+		-of default=nw=1 -- "$1" |
+		awk -F= '
+			function flush() {
+				split(tolower(lang), parts, "-")
+				if ((parts[1] == "eng" || parts[1] == "en" || parts[1] == "english") &&
+				    codec ~ /^(subrip|srt|ass|ssa|webvtt|hdmv_pgs_subtitle|dvd_subtitle|mov_text|tx3g|eia_608)$/) {
+					n++
+				}
+				codec = ""; lang = ""
+			}
+			$1 == "codec_name" { if (codec != "") flush(); codec = tolower($2) }
+			$1 == "TAG:language" { lang = $2 }
+			END { if (codec != "") flush(); print n + 0 }
+		'
 }
 
 profile_audio() {
@@ -308,6 +320,7 @@ audio_args_for() {
 		-show_entries stream=index,codec_name,channels,bit_rate:stream_tags=language,BPS,BPS-eng \
 		-- "$src")
 	unset -f flush_track
+	[[ -f "$TEMP_DIR/.probe-timeout" ]] && return 124
 
 	if [[ ${#codecs[@]} -eq 0 ]]; then
 		printf '%s\n' "__AUDIO_BUDGET_KBPS=0" "__AUDIO_TRACKS=0" "-an"
@@ -315,20 +328,22 @@ audio_args_for() {
 		return 0
 	fi
 
-	# Keep only preferred languages, unless none match — a Korean-language film
-	# with no English track must not come out silent.
+	# Keep only preferred languages (English or undetermined), unless none match —
+	# a Korean-language film with no English track must not come out silent.
+	is_preferred_lang() {
+		local base="${1,,}"
+		base="${base%%-*}"
+		[[ "$base" == "eng" || "$base" == "en" || "$base" == "english" || "$base" == "und" ]]
+	}
 	for i in "${!codecs[@]}"; do
-		for l in $AUDIO_LANGS; do
-			[[ "${langs[$i],,}" == "$l" ]] && have_lang=1
-		done
+		is_preferred_lang "${langs[$i]}" && have_lang=1
 	done
 	for i in "${!codecs[@]}"; do
 		match=0
-		for l in $AUDIO_LANGS; do
-			[[ "${langs[$i],,}" == "$l" ]] && match=1
-		done
+		is_preferred_lang "${langs[$i]}" && match=1
 		[[ $have_lang -eq 0 || $match -eq 1 ]] && selected+=("$i")
 	done
+	unset -f is_preferred_lang
 
     for i in "${selected[@]}"; do
         flags+=(-map "0:a:$i")
@@ -346,9 +361,11 @@ audio_args_for() {
 
 		track_mix="$mixdown"
 		if [[ "$mixdown" == 5point1 ]]; then
-			if [[ "${chans[$i]:-0}" -le 1 ]]; then
+			local ch_num=0
+			[[ "${chans[$i]:-}" =~ ^[0-9]+$ ]] && ch_num="${chans[$i]}"
+			if [[ "$ch_num" -eq 1 ]]; then
 				track_mix="mono"
-			elif [[ "${chans[$i]:-0}" -le 2 ]]; then
+			elif [[ "$ch_num" -eq 2 ]]; then
 				track_mix="stereo"
 			else
 				track_mix="5point1"
@@ -468,6 +485,10 @@ rf_measure() {
         if transcode "$chunk" "$rf" sample "$off" "$len" >&2 && [[ -s "$chunk" ]]; then
             local actual
             actual="$(ffprobe -protocol_whitelist file -v error -show_entries format=duration -of csv=p=0 -- "$chunk")"
+            if [[ -f "$TEMP_DIR/.probe-timeout" ]]; then
+                rm -f "$chunk"
+                return 124
+            fi
             if awk -v a="$actual" -v n="$len" 'BEGIN{exit !(a>0 && a>=n-1 && a<=n+1)}'; then
                 total=$((total + $(stat -c '%s' -- "$chunk")))
                 secs=$((secs + len))
@@ -535,6 +556,7 @@ rf_tune() {
 	for ((round = 1; round <= RF_MAX_ROUNDS; round++)); do
 		echo "@stage Sampling round $round" >&2
 		measured="$(rf_measure "$src" "$hb_format" "$out_ext" "$dur" "$rf")" || {
+			[[ -f "$TEMP_DIR/.probe-timeout" ]] && return 124
 			tlog "  REJECT: No usable samples. Check job.log."
             return 1
 		}
@@ -656,13 +678,14 @@ transcode() {
 encode_one() {
  local src="$1" src_size="$2" src_dur="$3" profile_idx="$4" tier="$5" hdr="$6"
  local tmp="$PWD/result.mkv" out_dur out_size saved_pct rc
- local out_ext=mkv hb_format=matroska profile
+ local out_ext=mkv out_format=matroska profile
  profile="$(profile_name "$profile_idx")"
 	ffmpeg -version | sed -n '1p'
-	log "  quality: $(quality_label "$profile_idx" "$tier")   container: $hb_format"
+	log "  quality: $(quality_label "$profile_idx" "$tier")   container: $out_format"
 
 	local audio_plan=() aud_args=() audio_budget=0 audio_expected=0
 	mapfile -t audio_plan < <(audio_args_for "$src" "$profile" "$out_ext" "$tier" "$hdr")
+	[[ -f "$TEMP_DIR/.probe-timeout" ]] && return 124
 	if [[ "${audio_plan[0]:-}" =~ ^__AUDIO_BUDGET_KBPS=([0-9]+)$ ]] &&
 		[[ "${audio_plan[1]:-}" =~ ^__AUDIO_TRACKS=([0-9]+)$ ]]; then
 		audio_budget="${audio_plan[0]#*=}"
@@ -676,7 +699,8 @@ encode_one() {
 	# Find the RF that puts this content inside the profile's bitrate window.
 	# When tuning is disabled, use that profile/tier's configured starting RF.
 	local rf target
-	rf="$(rf_tune "$src" "$profile" "$hb_format" "$out_ext" "$src_dur" "$tier" "$hdr")"
+	rf="$(rf_tune "$src" "$profile" "$out_format" "$out_ext" "$src_dur" "$tier" "$hdr")"
+	[[ -f "$TEMP_DIR/.probe-timeout" ]] && return 124
 	if [[ -z "$rf" && "$RF_TUNE" == 1 ]]; then
         log "REJECT: sampling failed. Check job.log."
         return 1
@@ -705,14 +729,12 @@ encode_one() {
 	if [[ $rc -ne 0 ]]; then
 		log "  REJECT: encoder failed (see job.log)"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 
 	if [[ ! -s "$tmp" ]]; then
 		log "  REJECT: output missing or empty"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 
@@ -722,7 +744,6 @@ encode_one() {
 	if [[ -z "$out_dur" ]]; then
 		log "  REJECT: output has no readable duration (corrupt)"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 
@@ -738,7 +759,6 @@ encode_one() {
 		else
 			log "  REJECT: duration mismatch (source ${src_dur}s vs output ${container_dur}s, video ${video_dur:-unknown}s)"
 			rm -f "$tmp"
-			CURRENT_TMP=""
 			return 1
 		fi
 	fi
@@ -759,7 +779,6 @@ encode_one() {
 			log "           the explicit --colorspace bt709 filter did not engage."
 			log "           SDR clients will show this washed out; keeping the original."
 			rm -f "$tmp"
-			CURRENT_TMP=""
 			return 1
 		else
 			log "  HDR tone-mapped to SDR (${out_trc:-unknown}/${out_prim:-unknown})"
@@ -771,7 +790,6 @@ encode_one() {
 		-of csv=p=0 -- "$tmp" | grep -q .; then
 		log "  REJECT: output has no video stream"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 
@@ -784,7 +802,6 @@ encode_one() {
 	if [[ "$out_audio_count" -ne "$audio_expected" ]]; then
 		log "  REJECT: expected ${audio_expected} audio track(s), output has ${out_audio_count}"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 
@@ -796,7 +813,6 @@ encode_one() {
 		log "  REJECT: source has ${src_eng_sub_count} selectable English subtitle track(s), output has only ${out_eng_sub_count}"
 		log "          foreign-dialogue captions may be burned, but regular English subtitles must remain optional"
 		rm -f "$tmp"
-		CURRENT_TMP=""
 		return 1
 	fi
 	if [[ "$out_eng_sub_count" -gt "$src_eng_sub_count" ]]; then

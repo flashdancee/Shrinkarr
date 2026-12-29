@@ -1,4 +1,5 @@
 """Small pull-based encoder pool. All assignments are owned by the Lab lock."""
+import contextlib
 import hashlib
 import hmac
 import json
@@ -41,7 +42,14 @@ class Pool:
         self.lab=lab
         self.path=directory/'workers.json'
         self.root=root
-        self.config=json.loads(self.path.read_text()) if self.path.exists() else dict(local=True,workers={})
+        self.config=dict(local=True,workers={})
+        if self.path.exists():
+            try:
+                self.config=json.loads(self.path.read_text())
+            except (OSError,ValueError):
+                with contextlib.suppress(OSError):
+                    self.path.replace(self.path.with_suffix('.corrupt'))
+                lab.events.emit('Error','Workers','Saved worker configuration was unreadable and backed up.')
         self.workers=self.config['workers']
         self.live={}
         self.tickets={}
@@ -190,6 +198,13 @@ class Pool:
                 return dict(action='upgrade')
             t=self.tickets.get(wid)
             job=msg.get('job')
+            if not job and not t and recovered and self.workers[wid]['enabled'] and wid not in self.lab.remotes:
+                # A worker may finish starting just after the user starts a queue.
+                # Fill before waiting so it picks up the ticket immediately.
+                self.lab.fill()
+                if wid in self.lab.remotes:
+                    self.lab.events.emit('Info','Workers',self.workers[wid]['name']+' joined the running queue')
+                t=self.tickets.get(wid)
             waited=False
             if not job and msg.get('waitForJob') is True and (not t or t['done'] or t['active']['cancelled']):
                 # Keep the normal three-second heartbeat cadence but let a new
@@ -206,12 +221,6 @@ class Pool:
                 if t and (t['done'] or t['active']['cancelled']):t=None
             if not t:
                 if job:return dict(action='stop')
-                # A worker may finish starting just after the user starts a queue.
-                # Reuse the queue lock, compatibility rules and replacement consent.
-                if recovered and self.workers[wid]['enabled'] and wid not in self.lab.remotes:
-                    self.lab.fill()
-                    if wid in self.lab.remotes:
-                        self.lab.events.emit('Info','Workers',self.workers[wid]['name']+' joined the running queue')
                 if wid in self.clean_requests and msg.get('cleaned')==self.clean_requests[wid]:
                     self.clean_requests.pop(wid)
                     report=self.live[wid]['storage']
@@ -265,22 +274,33 @@ class Pool:
         with self.changed:
             t=self.tickets.get(wid)
             require(t and t['session']==session and t['active']['job']==job and not t['done']
-                    and not t['active']['cancelled'] and offset==t['offset'] and 0<len(chunk)<=CHUNK,
+                    and not t['active']['cancelled'] and not t.get('uploading')
+                    and offset==t['offset'] and 0<len(chunk)<=CHUNK,
                     'Expired or out-of-order upload')
             require(offset+len(chunk)<=t['limit'],'Transfer exceeds storage limit')
-            try:
-                if shutil.disk_usage(t['file'].name).free<=len(chunk)+150_000_000:
-                    raise OSError('Coordinator storage is full.')
-                t['file'].write(chunk)
-            except OSError as e:
+            t['uploading']=True
+            stream=t['file']
+            digest=t['digest']
+        try:
+            if shutil.disk_usage(stream.name).free<=len(chunk)+150_000_000:
+                raise OSError('Coordinator storage is full.')
+            stream.write(chunk)
+            digest.update(chunk)
+        except OSError as e:
+            with self.changed:
+                t['uploading']=False
                 t['storage_error']=str(e)
                 t['done']=True
                 self.changed.notify_all()
-                raise ValueError('Transfer exceeds storage limit') from e
-            self.live[wid].update(seen=time.monotonic(),offline=False)
-            t['digest'].update(chunk)
+            raise ValueError('Transfer exceeds storage limit') from e
+        with self.changed:
+            t['uploading']=False
+            self.changed.notify_all()
+            now=time.monotonic()
+            if wid in self.live:
+                self.live[wid].update(seen=now,offline=False)
             t['offset']+=len(chunk)
-            t['seen']=time.monotonic()
+            t['seen']=now
             t['active']['stage']='Receiving encode'
             t['active']['pct']=100*t['offset']/max(t['offset'],t['active'].get('bytes',0))
             return dict(offset=t['offset'])
@@ -296,7 +316,7 @@ class Pool:
             if a['cancelled']:return 1
             a['stage']='Waiting for worker'
             t=self.tickets[wid]=dict(active=a,spec=spec,seen=time.monotonic(),session=None,done=False,
-                write=write,file=f,offset=0,limit=max(spec['size']*2,512*1024**2),digest=hashlib.sha256())
+                uploading=False,write=write,file=f,offset=0,limit=max(spec['size']*2,512*1024**2),digest=hashlib.sha256())
             self.changed.notify_all()
             if spec.get('task')=='health': t['limit']=32768
             elif spec.get('task')=='sample': t['limit']=128*1024**2
@@ -306,11 +326,15 @@ class Pool:
                         t['disconnected']=True
                         break
                     self.changed.wait(1)
+                while t['uploading']:
+                    self.changed.wait(.1)
                 if 'storage_error' in t:raise OSError(t['storage_error'])
                 if t.get('disconnected') and not a['cancelled']:
                     a['lost']=True
                     raise ValueError('Worker disconnected. Job returned to the queue.')
                 return t.get('rc',1)
             finally:
+                while t['uploading']:
+                    self.changed.wait(.1)
                 del self.tickets[wid]
                 self.changed.notify_all()

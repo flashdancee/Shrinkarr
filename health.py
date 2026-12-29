@@ -150,7 +150,13 @@ class Health:
             self.health(plan=plan,source='Queued')
             return
         rule=self.data.get('healthSchedule',SCHEDULE)
-        if not rule['enabled'] or now.timestamp()<self.data['healthDue']:return
+        if not rule['enabled']:return
+        due=self.data.get('healthDue')
+        if type(due) not in (int,float):
+            self.data['healthDue']=next_run(rule,now)
+            self.save()
+            return
+        if now.timestamp()<due:return
         if self.lab.running or self.lab.jobs():return
         self.data['healthDue']=next_run(rule,now)
         self.save()

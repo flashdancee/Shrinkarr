@@ -59,11 +59,17 @@ def archive_target(root,relative,job):
     return target
 
 
+_LIBC=ctypes.CDLL(None,use_errno=True)
+_RENAMEAT2=getattr(_LIBC,'renameat2',None)
+if _RENAMEAT2:
+    _RENAMEAT2.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    _RENAMEAT2.restype=ctypes.c_int
+
+
 def install_new(stage,target):
     # Linux RENAME_NOREPLACE also works on mounts that disallow hard links.
-    rename=getattr(ctypes.CDLL(None,use_errno=True),'renameat2',None)
-    if rename:
-        if rename(-100,os.fsencode(stage),-100,os.fsencode(target),1)==0:
+    if _RENAMEAT2:
+        if _RENAMEAT2(-100,os.fsencode(stage),-100,os.fsencode(target),1)==0:
             return
         code=ctypes.get_errno()
         if code not in (errno.ENOSYS,errno.EINVAL,errno.EOPNOTSUPP):
@@ -107,9 +113,10 @@ def copy_checked(source,stream,permissions):
     if stream.tell()!=source.stat().st_size:
         raise ValueError('Incomplete file copy.')
     if permissions:
-        with contextlib.suppress(PermissionError):
+        with contextlib.suppress(PermissionError,OSError):
             os.fchown(stream.fileno(),permissions.st_uid,permissions.st_gid)
-        os.fchmod(stream.fileno(),permissions.st_mode & 0o777)
+        with contextlib.suppress(PermissionError,OSError):
+            os.fchmod(stream.fileno(),permissions.st_mode & 0o777)
     os.fsync(stream.fileno())
     stream.seek(0)
     check=hashlib.sha256()
@@ -166,6 +173,10 @@ def publish(src,result,target,archive,job,check_source,checkpoint,progress):
                 stages[kind]=(stage,stream)
                 record[kind+'Stage']=identity(stage)
             checkpoint(record.copy())
+            if archive and target.parent.stat().st_dev==archive.parent.stat().st_dev:
+                needed=src.stat().st_size+result.stat().st_size
+                if shutil.disk_usage(target.parent).free<needed:
+                    raise ValueError(f'Insufficient space in {target.parent}')
             for kind,(stage,stream) in stages.items():
                 original=kind=='archive'
                 progress('Archiving original' if original else 'Copying verified MKV')

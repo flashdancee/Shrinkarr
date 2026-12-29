@@ -260,12 +260,16 @@ class FileIssue(ValueError):
 
 def check_queued_source(m):
     src=media_path(m)
+    root=media_root(m)
     try:
-        current=stamp(src,media_root(m))
+        current=stamp(src,root)
     except (FileNotFoundError,ValueError) as exc:
         # An absent share can expose an empty local mount point. Don't drain
-        # the queue if the indexed filesystem or parent is no longer here.
-        if src.parent.stat().st_dev!=m['signature'][0]:raise
+        # the queue if the indexed filesystem or mount root is no longer here.
+        parent=src.parent
+        while not parent.exists() and parent!=root and parent!=parent.parent:
+            parent=parent.parent
+        if parent.stat().st_dev!=m['signature'][0]:raise
         raise FileIssue('File missing, empty or unreadable. Rescan the library.') from exc
     check(current[0]==m['signature'][0],'Source filesystem changed. Check the mount and rescan.')
     if current!=m['signature']:raise FileIssue('Source changed. Scan the library again.')
@@ -550,10 +554,19 @@ class Lab:
         self.confirmed_replacements=set()
         self.retry_exclusions={}
         self.probe_attempts={}
+        self.worker_failures={}
         self.rev=secrets.token_hex(8)
         self.errors=0
         self.scanned=None
-        data=json.loads(STATE.read_text()) if STATE.exists() else {}
+        self.events=AppEvents(LAB)
+        data={}
+        if STATE.exists():
+            try:
+                data=json.loads(STATE.read_text())
+            except (OSError,ValueError):
+                with contextlib.suppress(OSError):
+                    STATE.replace(STATE.with_suffix('.corrupt'))
+                self.events.emit('Error','App','Saved queue state was unreadable and backed up. Starting fresh.')
         self.series_tuning=data.get('seriesTuning',{})
         self.destination=data.get('destination',default_destination())
         self.setup_done=data.get('setupDone',False)
@@ -603,7 +616,6 @@ class Lab:
                         h['playback']=playback.retained(log.read(LOG_LIMIT).decode(errors='replace').splitlines())
         self.preview=data.get('preview')
         self.thumbs=threading.Lock()
-        self.events=AppEvents(LAB)
         self.remotes={}
         self.pool=Pool(self,LAB,DEFAULT_FOLDER)
         self.start_cache=None
@@ -625,6 +637,7 @@ class Lab:
         for d in JOBS.iterdir():
             if d.is_dir() and not d.is_symlink() and JOB_ID.fullmatch(d.name):
                 cleanup(d.name,bool(self.preview and self.preview['job']==d.name))
+        self.prune_stale()
         maintain(self.history,self.preview)
         self.scan()
         self.events.emit('Info','App',f"Worker started. {sum(m['available'] for m in self.items.values())} indexed files, {len(self.settings['queue'])} queued.")
@@ -756,7 +769,7 @@ class Lab:
         for base,dirs,files in os.walk(start,onerror=fail,followlinks=False):
             if background:
                 self.scan_checkpoint()
-                self.scan_info['folders']+=1
+                with self.lock:self.scan_info['folders']+=1
             base=Path(base)
             if base.resolve(strict=True)!=base: raise ValueError('Folder changed during scan.')
             dirs[:]=sorted(d for d in dirs if base/d not in storage and allowed_folder(base/d) and not (base/d).is_symlink())
@@ -852,16 +865,47 @@ class Lab:
             if (index,profile)!=plan(c,ready[key]):
                 c['choices'][key]=index
                 c['ranges'][key]={field:profile[field] for field in ('min','max')}
+        now=time.time()
         for m in self.items.values():
             if media_path(m).is_relative_to(start):
-                m['available']=False
+                if m.get('available'):
+                    m['available']=False
+                    m['unavailableAt']=now
+        for m in ready.values():
+            m.pop('unavailableAt',None)
         self.items.update(ready)
         self.by_scope={m['scope']:m for m in self.items.values() if m['available']}
         self.catalog_rev=secrets.token_hex(8)
         c['queue']=[i for i in c['queue'] if i not in held and self.items[str(i)]['available']]
         self.confirmed_replacements.intersection_update(c['queue'])
+        self.prune_stale()
         self.save()
         return len(held)
+
+    def prune_stale(self,max_age=7*86400):
+        """Remove long-unavailable items no longer referenced by history, jobs or settings."""
+        cutoff=time.time()-max_age
+        keep_ids={str(i) for i in self.settings['queue']+self.settings['keep']}
+        keep_ids.update(str(h['id']) for h in self.history)
+        keep_ids.update(str(a['id']) for a in self.jobs())
+        if self.preview:keep_ids.add(str(self.preview['id']))
+        if hasattr(self,'studio'):
+            keep_ids.update(str(a['id']) for a in self.studio.active.values())
+        removed=[]
+        for key,m in list(self.items.items()):
+            if m.get('available') or key in keep_ids:continue
+            gone=m.get('unavailableAt')
+            if gone is None:
+                m['unavailableAt']=time.time()
+                continue
+            if gone<=cutoff:
+                removed.append(key)
+                del self.items[key]
+                self.settings['choices'].pop(key,None)
+                self.settings['ranges'].pop(key,None)
+        if hasattr(self,'studio'):
+            self.studio.prune_checks(set(self.items))
+        return len(removed)
 
     def scan_folder(self,start,types):
         status=self.scan_info
@@ -1020,8 +1064,8 @@ class Lab:
             except OSError:
                 self.settings=old
                 self.pool.config['cleanupHours']=old_hours
-                self.pool.save()
-                self.art.persist(old_art)
+                with contextlib.suppress(OSError):self.pool.save()
+                with contextlib.suppress(OSError):self.art.persist(old_art)
                 raise
             self.pool.storage.next_check=0
             self.art.config=updated
@@ -1132,14 +1176,19 @@ class Lab:
                     c=body['settings']
                 for key in ('codecFilter','resolutionFilter','defaults'):
                     c.setdefault(key,self.settings[key])
-                for p,old in zip(c.get('profiles',[]), self.settings['profiles']):
-                    p.setdefault('audioMode',old['audioMode'])
-                    p.setdefault('encoder',old['encoder'])
-                    if p['encoder']!=old['encoder']: self.require_encoder(p)
+                old_by_name={p['name'].casefold():p for p in self.settings['profiles']}
+                for index,p in enumerate(c.get('profiles',[])):
+                    old=old_by_name.get(str(p.get('name','')).casefold()) or (
+                        self.settings['profiles'][index] if index<len(self.settings['profiles']) else None)
+                    if old:
+                        p.setdefault('audioMode',old['audioMode'])
+                        p.setdefault('encoder',old['encoder'])
+                        if p['encoder']!=old['encoder']: self.require_encoder(p)
                 validate(c,self.items,None,self.settings)
                 check(not set(c['queue']).intersection(a['id'] for a in self.jobs()),'Already encoding this file.')
-                for p in c['profiles'][len(self.settings['profiles']):]:
-                    self.require_encoder(p)
+                for p in c['profiles']:
+                    if p['name'].casefold() not in old_by_name:
+                        self.require_encoder(p)
                 for kind,index in c['defaults'].items():
                     previous=self.settings['defaults'][kind]
                     if previous==index: continue
@@ -1206,6 +1255,7 @@ class Lab:
                       'Resume paused encodes or wait for the current operation to finish.')
                 self.confirm_destination(body)
                 self.studio.auto_ids.clear()
+                self.worker_failures.clear()
                 self.running=True
                 self.queue_pause=''
                 self.save()
@@ -1340,6 +1390,11 @@ class Lab:
 
     def thumbnail(self,scope):
         check(re.fullmatch('[a-f0-9]{20}',scope))
+        with self.lock:
+            m=self.by_scope.get(scope) or self.scan_art.get(scope)
+            check(m)
+        cached=self.art.cached(m)
+        if cached:return cached
         # One low-priority extraction at a time, only for visible series.
         with self.thumbs:
             with self.lock:
@@ -1544,6 +1599,7 @@ class Lab:
         if not self.running:
             self.retry_exclusions.clear()
             self.probe_attempts.clear()
+            self.worker_failures.clear()
             self.queue_pause=''
             self.current_run=None if preview else dict(totals(),started=a['at'])
         self.running=not preview
@@ -1635,7 +1691,9 @@ class Lab:
         return publication_detail(a['publication'])
 
     def retire(self,m):
-        self.items[str(m['id'])]['available']=False
+        item=self.items[str(m['id'])]
+        item['available']=False
+        item['unavailableAt']=time.time()
         self.by_scope={item['scope']:item for item in self.items.values() if item['available']}
         self.catalog_rev=secrets.token_hex(8)
 
@@ -1644,7 +1702,7 @@ class Lab:
         p=a['profile']
         tmp=d/'result.mkv'
         status='Failed'
-        out=holder=None
+        out=holder=proc=None
         detail=''
         isolated=False
         publishing=False
@@ -1655,9 +1713,11 @@ class Lab:
             reserve=300_000_000 if a['preview'] else max(500_000_000,estimate*1.5 if tune else m['signature'][2])
             check(shutil.disk_usage(d).free>reserve,'Insufficient free space')
             holder=inhibit()
-            a['protected']=holder is not None
+            with self.lock:
+                a['protected']=holder is not None
+                if not holder:
+                    a['log'].append('Sleep protection unavailable. Check host power settings.')
             if not holder:
-                a['log'].append('Sleep protection unavailable. Check host power settings.')
                 self.events.emit('Warning','App','Sleep protection unavailable. Check host power settings.',throttle=True)
             # Protocol 1 workers already accept fixed quality. Send a job-only
             # override, keeping the user's profile and estimates unchanged.
@@ -1673,7 +1733,8 @@ class Lab:
                 log_line(log,f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} · {a['job']} · {p['name']} · {p['encoder']} · {p['height']}p")
                 log_line(log,f"Input: {src} · {m['codec']} {m['width']}x{m['height']} · {m['kbps']} kbps")
                 log_line(log,f"Audio: {p['audioMode']} · Target: {p['min']}–{p['max']} kbps · Sampling: {tune}")
-                for line in a['log']: log_line(log,line)
+                with self.lock:initial_log=list(a['log'])
+                for line in initial_log: log_line(log,line)
                 log_line(log,'Encoder: '+a['machine'])
                 if shared:
                     log_line(log,'Shared series quality: '+(str(p['rf'])+' reused' if not tune else 'sampling for the cluster'))
@@ -1697,10 +1758,9 @@ class Lab:
                             self.report(line)
                         if time.monotonic()-last_check>10:
                             last_check=time.monotonic()
-                            a['protected']=bool(holder and holder.poll() is None)
+                            with self.lock:a['protected']=bool(holder and holder.poll() is None)
                             check(shutil.disk_usage(d).free>150_000_000,'Disk space low. Encode stopped.')
                     rc=proc.wait()
-                    proc.stdout.close()
                 log_line(log,f'Encoder process exited with status {rc}')
             check(not a['cancelled'],'Stopped by user')
             if rc==3: status='Rejected'
@@ -1762,10 +1822,12 @@ class Lab:
             if isinstance(e,subprocess.CalledProcessError) and e.stderr:
                 detail+=' · '+e.stderr[-1000:].decode(errors='replace')
         finally:
-            if not wid and self.proc and self.proc.poll() is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(self.proc.pid,signal.SIGKILL)
-                self.proc.wait()
+            if not wid and proc:
+                if proc.poll() is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait()
+                if proc.stdout:proc.stdout.close()
             release(holder)
             try:
                 cleanup(a['job'],status=='Preview')
@@ -1798,6 +1860,11 @@ class Lab:
                         log_line(log,f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} · {status} · {detail}")
                 if status=='Failed' and not isolated and not a['preview']:
                     self.pause_queue(f"{m['title']} on {a['machine']}: {detail[:220]}")
+                elif status=='Failed' and isolated and not a['preview']:
+                    failed=self.worker_failures.setdefault(wid,set())
+                    failed.add(i)
+                    if len(failed)>=3 and self.running:
+                        self.pause_queue(f"{a['machine']} failed {len(failed)} different files in a row. Check its encoder and logs.")
                 elif (status=='Stopped' and self.running) or (status=='Interrupted' and not (disconnected or timed_out)):
                     self.pause_queue(detail)
                 if status in ('Stopped','Interrupted') and m['available'] and not a['preview']:
@@ -1809,6 +1876,7 @@ class Lab:
                         if unchanged and self.destination['mode']=='replace':
                             self.confirmed_replacements.add(i)
                 if status=='Completed':
+                    self.worker_failures.pop(wid,None)
                     if a.get('tuningVersion'):
                         entry=self.series_tuning.get(a['seriesKey'])
                         adjusted=tuning.refine(entry,a,int(size*8/seconds/1000))

@@ -97,7 +97,14 @@ class Studio(Health):
             for h in lab.history:
                 if h['status']=='Completed' and not h.get('preview'):self.record(h)
         self.file=w.LAB/'studio.json'
-        self.data=json.loads(self.file.read_text()) if self.file.exists() else dict(config=DEFAULTS.copy(),runs=[])
+        self.data=dict(config=DEFAULTS.copy(),runs=[])
+        if self.file.exists():
+            try:
+                self.data=json.loads(self.file.read_text())
+            except (OSError,ValueError):
+                try:self.file.replace(self.file.with_suffix('.corrupt'))
+                except OSError:pass
+                lab.events.emit('Error','App','Saved studio state was unreadable and backed up. Starting fresh.')
         # A large scan should write one small record per file instead of
         # rewriting the reports for the entire library after every decode.
         self.db=w.LAB/'health.sqlite'
@@ -128,9 +135,16 @@ class Studio(Health):
             if w.JOB_ID.fullmatch(entry.stem): entry.unlink()
 
     def save(self):
-        tmp=self.file.with_suffix('.tmp')
-        tmp.write_text(json.dumps(self.data,allow_nan=False))
-        tmp.replace(self.file)
+        tmp=self.file.with_name('studio-'+secrets.token_hex(8)+'.tmp')
+        try:
+            with os.fdopen(os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'w') as f:
+                f.write(json.dumps(self.data,allow_nan=False))
+                f.flush()
+                os.fsync(f.fileno())
+            tmp.replace(self.file)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def record(self,h):
         m=self.lab.items.get(str(h['id']))
@@ -259,9 +273,14 @@ class Studio(Health):
                             tasks.append(pool.submit(self.sample,m,run,a))
                             plans.remove(plan)
                     w.check(tasks,'Compatible worker unavailable.')
-                    for task in tasks:
-                        result=task.result()
-                        with self.lab.lock:run['results'].append(result)
+                    try:
+                        for task in tasks:
+                            result=task.result()
+                            with self.lab.lock:run['results'].append(result)
+                    except Exception:
+                        with self.lab.lock:
+                            for a in self.active.values():a['cancelled']=True
+                        raise
                     with self.lab.lock:self.active.clear()
             run['original']=secrets.token_hex(8)
             proxy([(checked_file(m),at) for at in run['offsets']],self.cache/(run['original']+'.webm'))
@@ -355,6 +374,23 @@ class Studio(Health):
                 db.execute('INSERT OR REPLACE INTO checks VALUES (?,?)',(key,json.dumps(report)))
         except sqlite3.Error:
             self.lab.events.emit('Warning','Library','Could not save health results. Check coordinator storage.',throttle=True)
+
+    def prune_checks(self,valid_keys):
+        stale=[k for k in self.checks if k not in valid_keys]
+        ignored=self.data.get('audioIgnored')
+        if ignored:
+            for k in [k for k in ignored if k not in valid_keys]:
+                ignored.pop(k,None)
+        if not stale:return
+        for k in stale:
+            self.checks.pop(k,None)
+            self.audio_hints.discard(k)
+        if self.db.exists() and self.db.stat().st_size:
+            try:
+                with closing(sqlite3.connect(self.db,timeout=1)) as db, db:
+                    db.executemany('DELETE FROM checks WHERE id = ?',((k,) for k in stale))
+            except sqlite3.Error:
+                pass
 
     def dispatch(self):
         if not self.scanning:return

@@ -607,6 +607,45 @@ class DistributedTest(unittest.TestCase):
         client.poll.return_value=dict(action='stop')
         with patch.object(agent,'wait',return_value=Mock(done=False)),patch.object(w,'probe'):
             self.assertIsNone(client.probe_source('job','test'))
+        # Cancellation must not block waiting on a hung ffprobe thread.
+        gate=threading.Event()
+        def blocked(*_,**__):
+            gate.wait(5)
+            return (5,{})
+        start=time.monotonic()
+        with patch.object(agent,'wait',return_value=Mock(done=False)),patch.object(w,'probe',side_effect=blocked):
+            self.assertIsNone(client.probe_source('job','test'))
+        self.assertLess(time.monotonic()-start,1.0)
+        gate.set()
+
+    @patch('threading.Thread.start')
+    def test_deleted_movie_folder_is_isolated_while_unmounted_root_pauses(self,_):
+        folder=w.MEDIA/'Deleted Movie (2020)'
+        folder.mkdir()
+        movie=folder/'Deleted Movie (2020).mkv'
+        movie.write_bytes(b'movie')
+        with patch.object(w,'probe',return_value=(40,dict(width=1280,height=720,codec_name='h264'))):
+            self.lab.scan()
+        m=next(iter(self.lab.items.values()))
+        w.shutil.rmtree(folder)
+        with self.assertRaises(w.FileIssue):
+            w.check_queued_source(m)
+
+    @patch('threading.Thread.start')
+    def test_consecutive_remote_failures_pause_queue(self,_):
+        for name in ['D.mkv','E.mkv']:
+            (w.MEDIA/name).write_bytes(b'clip')
+        ids=self.prepare_titles()
+        lab=self.lab
+        self.pool.config['local']=False
+        lab.request(dict(action='start',rev=lab.rev))
+        self.fail_remote()
+        self.assertTrue(lab.running)
+        self.fail_remote()
+        self.assertTrue(lab.running)
+        self.fail_remote()
+        self.assertFalse(lab.running)
+        self.assertIn('3 different files in a row',lab.queue_pause)
 
     def test_transport_loss_and_encoder_failure_have_distinct_outcomes(self):
         for lost in (True,False):
@@ -728,3 +767,12 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(resources.capacity(),2)
             with patch.dict(os.environ,JT_CONTAINER='1'):
                 self.assertIn('log-level=error:pools=2',encoders.video('x265','',26)[1])
+
+    def test_resources_handles_malformed_lines_and_missing_stat_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'meminfo'
+            p.write_text('\nMemTotal: 4096 kB\nBadLine nonint\nMemAvailable: 2048 kB\n')
+            self.assertEqual(resources.counters(p),{'MemTotal:':4096,'MemAvailable:':2048})
+        with patch.object(resources,'sample',side_effect=OSError('cgroup missing')):
+            m=resources.metrics()
+            self.assertIsNone(m['ram'])

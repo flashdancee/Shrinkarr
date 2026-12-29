@@ -6,6 +6,7 @@ from server import permitted, private_client, private_subnet
 class DashboardAccess(unittest.TestCase):
     def test_local_default_and_container_health(self):
         self.assertTrue(permitted('172.17.0.1','127.0.0.1:8765',8765,None))
+        self.assertFalse(permitted('8.8.8.8','127.0.0.1:8765',8765,None))
         self.assertFalse(permitted('10.42.0.21','10.42.0.10:8765',8765,None))
         self.assertTrue(permitted('127.0.0.1','127.0.0.1:8765',8765,private_subnet('10.42.0.0/24')))
 

@@ -5,6 +5,7 @@ import json
 import ipaddress
 import os
 import re
+import signal
 import subprocess
 import threading
 from resources import metrics
@@ -76,9 +77,16 @@ def permitted(peer,host,port,subnet,client=None,origins=None,public_port=None):
     # The base Compose mapping is loopback only. LAN mode also checks the TCP peer.
     if not host:return False
     host=host.lower()
-    if subnet is not None and peer!='127.0.0.1':
-        source=ipaddress.IPv4Address(peer)
-        if source not in subnet and source!=client:
+    if peer!='127.0.0.1':
+        try:
+            source=ipaddress.IPv4Address(peer)
+        except ValueError:
+            return False
+        if subnet is not None:
+            if source not in subnet and source!=client:
+                return False
+        elif not any(source in ipaddress.IPv4Network(block)
+                     for block in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
             return False
     if host in (origins or {}):
         return True
@@ -313,6 +321,7 @@ if __name__=='__main__':
     args.add_argument('--port',type=int,default=8765)
     bind='0.0.0.0' if os.environ.get('JT_CONTAINER')=='1' else '127.0.0.1'
     with ThreadingHTTPServer((bind,args.parse_args().port),Handler) as server:
+        server.daemon_threads=True
         with (folder(LAB)/'server.lock').open('a') as mutex:
             fcntl.flock(mutex,fcntl.LOCK_EX|fcntl.LOCK_NB)
             server.origins=trusted_origins(os.environ.get('JT_TRUSTED_ORIGINS'))
@@ -330,6 +339,9 @@ if __name__=='__main__':
             threading.Thread(target=lab.pool.maintenance,daemon=True).start()
             threading.Thread(target=lab.replacements.monitor,args=(lab,),daemon=True).start()
             lab.lock_fds=(mutex.fileno(),)
+            def shutdown(*_):
+                threading.Thread(target=server.shutdown,daemon=True).start()
+            signal.signal(signal.SIGTERM,shutdown)
             access=str(server.allowed_subnet or "loopback")
             if server.allowed_client:
                 access+=f" and {server.allowed_client}"
@@ -337,6 +349,10 @@ if __name__=='__main__':
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
-                if lab.proc and lab.proc.poll() is None:
-                    import signal
-                    os.killpg(lab.proc.pid,signal.SIGKILL)
+                pass
+            finally:
+                with lab.lock:
+                    proc=lab.proc
+                if proc and proc.poll() is None:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass

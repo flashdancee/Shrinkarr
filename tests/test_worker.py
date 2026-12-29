@@ -1045,3 +1045,48 @@ class WorkerTest(unittest.TestCase):
                 self.assertIn('main10',opts)
                 with self.assertRaises(ValueError):
                     w.encoders.video(kind,'/dev/dri/renderD128',26,height=1080)
+
+    def test_delivery_fchmod_permission_error_suppressed(self):
+        src=self.root/'src.mkv'
+        src.write_bytes(b'hello-world')
+        dst=self.root/'dst.partial'
+        with dst.open('x+b') as stream, patch('os.fchmod',side_effect=PermissionError('SMB mount')):
+            digest=w.delivery.copy_checked(src,stream,src.stat())
+        self.assertEqual(len(digest),64)
+
+    def test_subtitles_filters_bcp47_and_unsupported_codecs(self):
+        streams=[
+            dict(index=2,codec_name='subrip',tags=dict(language='en-US',title='English'),disposition=dict(forced=0)),
+            dict(index=3,codec_name='eia_608',tags=dict(language='eng'),disposition=dict(forced=0)),
+            dict(index=4,codec_name='dvb_teletext',tags=dict(language='eng'),disposition=dict(forced=0)),
+            dict(index=5,codec_name='ass',tags=dict(language='fra'),disposition=dict(forced=0)),
+        ]
+        out=json.dumps(dict(streams=streams)).encode()
+        with patch('subprocess.run',return_value=unittest.mock.Mock(stdout=out)):
+            args=w.encoders.subtitles('dummy.mkv')
+        self.assertEqual(args,[
+            '-map','0:2','-c:s:0','copy','-disposition:s:0','-default',
+            '-map','0:3','-c:s:1','srt','-disposition:s:1','-default',
+        ])
+
+    def test_playback_ad_detection_case_sensitive(self):
+        tracks=w.playback.audio_tracks([
+            dict(codec_type='audio',codec_name='aac',channels=2,tags=dict(language='eng',title='Ad Astra 5.1'),disposition={}),
+            dict(codec_type='audio',codec_name='aac',channels=2,tags=dict(language='eng',title='English (AD)'),disposition={}),
+        ])
+        self.assertEqual([t['kind'] for t in tracks],['Unknown','Descriptive'])
+
+    def test_prune_stale_items_and_corrupt_state_recovery(self):
+        lab=w.Lab()
+        m=next(iter(lab.items.values()))
+        key=str(m['id'])
+        lab.studio.checks[key]=dict(windows=[],depth='metadata')
+        m['available']=False
+        m['unavailableAt']=w.time.time()-8*86400
+        self.assertEqual(lab.prune_stale(),1)
+        self.assertNotIn(key,lab.items)
+        self.assertNotIn(key,lab.studio.checks)
+        w.STATE.write_text('{not valid json')
+        recovered=w.Lab()
+        self.assertTrue(w.STATE.with_suffix('.corrupt').exists())
+        self.assertIsInstance(recovered.items,dict)

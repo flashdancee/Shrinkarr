@@ -99,6 +99,10 @@ def detect():
     return result
 
 
+COPY_SUBTITLES={'subrip','srt','ass','ssa','webvtt','hdmv_pgs_subtitle','dvd_subtitle'}
+TEXT_SUBTITLES={'mov_text','tx3g','eia_608'}
+
+
 def subtitles(src):
     info=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file','-select_streams','s',
         '-show_entries','stream=index,codec_name:stream_tags=language,title:stream_disposition=forced','-of','json','--',src],
@@ -106,13 +110,21 @@ def subtitles(src):
     args=[]
     index=0
     for s in json.loads(info.stdout)['streams']:
-        lang=s.get('tags',{}).get('language','und').lower()
-        track=f"Subtitle #{s['index']} · {s.get('codec_name','unknown')} · {lang}"
-        if lang not in ('eng','en'):
+        tags=s.get('tags') or {}
+        lang=tags.get('language','und').strip().lower()
+        cname=s.get('codec_name','unknown').lower()
+        track=f"Subtitle #{s['index']} · {cname} · {lang}"
+        if lang.split('-')[0] not in ('eng','en','english'):
             print(track+' · skipped by language',file=sys.stderr)
             continue
-        codec='srt' if s['codec_name']=='mov_text' else 'copy'
-        forced=s.get('disposition',{}).get('forced') or re.search(r'(?i)forced|foreign',s['tags'].get('title',''))
+        if cname in TEXT_SUBTITLES:
+            codec='srt'
+        elif cname in COPY_SUBTITLES:
+            codec='copy'
+        else:
+            print(track+' · skipped unsupported MKV subtitle codec',file=sys.stderr)
+            continue
+        forced=s.get('disposition',{}).get('forced') or re.search(r'(?i)forced|foreign',tags.get('title',''))
         print(track+' · '+codec+(' · forced' if forced else ''),file=sys.stderr)
         args+=['-map','0:'+str(s['index']),f'-c:s:{index}',codec,
                f'-disposition:s:{index}','-default+forced' if forced else '-default']
@@ -132,13 +144,14 @@ def encode(kind,node,src,out,q,hdr,mode,offset,length,height,*audio):
     if mode!='preview': args+=audio
     if mode=='full': args+=subtitles(src)
     print(f"FFmpeg {mode} · {' '.join(init+options)}",file=sys.stderr,flush=True)
+    duration=max(0.001,float(length))
     with subprocess.Popen([*args,out],stdout=subprocess.PIPE,text=True) as proc:
         fps='0'
         for line in proc.stdout:
             k,_,value=line.strip().partition('=')
             if k=='fps': fps=value
             if k=='out_time_us' and value.isdigit():
-                pct=min(100,int(value)/10000/float(length))
+                pct=min(100,int(value)/10000/duration)
                 print(f'Encoding: task 1 of 1, {pct:.2f} % ({fps} fps, avg {fps} fps)',flush=True)
         return proc.wait()
 

@@ -113,8 +113,9 @@ class Agent:
     def probe_source(self,job,src):
         # The probe can outlive the coordinator's assignment lease. Keep
         # reporting while it reads the file, without starting a second job.
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            task=executor.submit(w.probe,src,timeout=90)
+        executor=ThreadPoolExecutor(max_workers=1)
+        task=executor.submit(w.probe,src,timeout=90)
+        try:
             while not wait([task],timeout=2).done:
                 if self.poll(job=job)['action'] not in ('pause','continue'):return None
             while True:
@@ -122,6 +123,8 @@ class Agent:
                 if action=='continue':return task.result()
                 if action!='pause':return None
                 time.sleep(1)
+        finally:
+            executor.shutdown(wait=task.done(),cancel_futures=True)
 
     def encode(self,msg):
         job=msg['job']
@@ -176,10 +179,19 @@ class Agent:
                 stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
                 errors='replace',start_new_session=True)
             lines=queue.Queue(maxsize=1024)
+            stop_reading=threading.Event()
             def read(pipe):
+                def enqueue(item):
+                    while not stop_reading.is_set():
+                        try:
+                            lines.put(item,timeout=.2)
+                            return
+                        except queue.Full:
+                            continue
                 for line in pipe:
-                    if line.strip():lines.put(line.strip()[:4096])
-                lines.put(None)
+                    if stop_reading.is_set():break
+                    if line.strip():enqueue(line.strip()[:4096])
+                enqueue(None)
             threading.Thread(target=read,args=(proc.stdout,),daemon=True).start()
             paused=done=False
             while not done:
@@ -215,6 +227,7 @@ class Agent:
                           storageFailure=checking_mount or (isinstance(e,OSError) and not isinstance(e,CoordinatorDisconnected)),
                           probeTimeout=timeout,lines=['Worker error: '+detail])
         finally:
+            if 'stop_reading' in locals():stop_reading.set()
             if proc and proc.poll() is None:
                 with contextlib.suppress(ProcessLookupError):os.killpg(proc.pid,signal.SIGKILL)
                 proc.wait()
